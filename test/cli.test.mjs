@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+
+test('CLI snapshots and detects a later digest change without network', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-cli-'));
+  const map = join(home, 'map.yml');
+  await writeFile(map, 'tool: acme/tool@v1.2.3\n');
+  const cli = resolve('dist/cli.js');
+  const mock = resolve('test/fixtures/mock-fetch.mjs');
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, '.releasedrift'), CARGO_HOME: join(home, 'cargo'), GOBIN: join(home, 'go', 'bin'), PATH: join(home, 'empty'), GITHUB_TOKEN: '' };
+  const run = (command, digest) => spawnSync(process.execPath, ['--import', mock, cli, command, '--map', map, '--json'], { env: { ...env, MOCK_DIGEST: digest }, encoding: 'utf8' });
+  const snapshot = run('snapshot', 'a'.repeat(64));
+  assert.equal(snapshot.status, 0, snapshot.stderr);
+  const ledger = JSON.parse(await readFile(join(home, '.releasedrift', 'ledger.json'), 'utf8'));
+  assert.equal(ledger.releases['acme/tool@v1.2.3'].assets[0].digest, `sha256:${'a'.repeat(64)}`);
+  const check = run('check', 'b'.repeat(64));
+  assert.equal(check.status, 1, check.stderr);
+  const result = JSON.parse(check.stdout);
+  assert.equal(result[0].verdict, 'DRIFTED');
+  assert.match(result[0].reasons[0], /digest changed/);
+  assert.equal(result[0].confidence, 'high');
+  assert.equal(result[0].signals[0].confidence, 'high');
+  const explained = spawnSync(process.execPath, ['--import', mock, cli, '--explain', 'tool', '--map', map], { env: { ...env, MOCK_DIGEST: 'b'.repeat(64) }, encoding: 'utf8' });
+  assert.equal(explained.status, 1, explained.stderr);
+  assert.match(explained.stdout, /confidence: high/);
+  assert.match(explained.stdout, /Signal \[high\]/);
+  assert.equal(run('check', 'a'.repeat(64)).status, 0);
+  const rate = spawnSync(process.execPath, ['--import', mock, cli, 'check', '--map', map, '--json'], { env: { ...env, MOCK_RATE_LIMIT: '1' }, encoding: 'utf8' });
+  assert.equal(rate.status, 2, rate.stderr);
+  assert.match(JSON.parse(rate.stdout)[0].reasons[0], /rate limit reached/);
+  const watch = run('watch', 'b'.repeat(64));
+  assert.equal(watch.status, 1, watch.stderr);
+  assert.match(watch.stderr, /Release drift detected/);
+});

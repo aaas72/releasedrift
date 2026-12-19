@@ -1,0 +1,14 @@
+{
+  "tag_name": "v0.15.0",
+  "published_at": "2026-09-15T10:00:00Z",
+  "immutable": false,
+  "author": { "login": "maintainer" },
+  "assets": [{
+    "id": 991,
+    "name": "ovhcloud-cli_linux_amd64.tar.gz",
+    "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "created_at": "2026-10-19T10:00:00Z",
+    "updated_at": "2026-10-19T10:01:00Z",
+    "uploader": { "login": "hijacked-contributor" }
+  }]
+}

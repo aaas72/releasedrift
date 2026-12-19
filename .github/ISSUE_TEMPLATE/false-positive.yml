@@ -1,0 +1,36 @@
+name: False positive report
+description: Report a release that was flagged for a legitimate reason
+title: "False positive: "
+body:
+  - type: input
+    id: release
+    attributes:
+      label: Public release URL
+      placeholder: "https://github.com/owner/repo/releases/tag/v1.2.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Verdict
+      options:
+        - DRIFTED
+        - MISMATCH
+        - UNPROTECTED
+        - UNKNOWN
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted explanation
+      description: Paste `releasedrift --explain TOOL --json` output after removing local paths and sensitive details.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Why this is a false positive
+      description: Link to public release workflow or maintainer explanation when available.
+    validations:
+      required: true

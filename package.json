@@ -1,0 +1,44 @@
+{
+  "name": "releasedrift",
+  "version": "0.1.0",
+  "description": "Audit installed tools for changes to GitHub release assets",
+  "keywords": [
+    "supply-chain",
+    "github-releases",
+    "security",
+    "cli",
+    "homebrew"
+  ],
+  "homepage": "https://github.com/janheinvanasseldonk/releasedrift#readme",
+  "bugs": {
+    "url": "https://github.com/janheinvanasseldonk/releasedrift/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/janheinvanasseldonk/releasedrift.git"
+  },
+  "author": "Jan-Hein",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "releasedrift": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "check": "npm run build && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "^5.9.0"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,136 @@
+import type { Asset, Confidence, InstalledTool, Release, Result, Signal } from './types.js';
+import { GitHubClient } from './github.js';
+import { releaseAssetUrl } from './discoverers/shared.js';
+
+function normalizedDigest(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  const digest = value.toLowerCase();
+  return /^sha256:[a-f0-9]{64}$/.test(digest) ? digest : undefined;
+}
+
+function time(value?: string | null): number | undefined {
+  if (!value) return undefined;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
+function matchingAsset(assets: Asset[], url: string): Asset | undefined {
+  return assets.find(asset => asset.browser_download_url === url);
+}
+
+// Release automation commonly uploads assets as a bot account on behalf of a
+// human release author, so a bot uploader does not strengthen a timing signal.
+function isBotUploader(signal: Signal): boolean {
+  return /uploaded by [^,]+\[bot\],/.test(signal.detail);
+}
+
+export function assess(tool: InstalledTool, release: Release, graceMinutes = 10): Result {
+  const reasons: string[] = [];
+  const checked: string[] = [];
+  const unchecked: string[] = [];
+  const signals: Signal[] = [];
+  const uploaderNotes: string[] = [];
+  const assets = release.assets;
+  let drifted = false;
+  let mismatch = false;
+  if (!Array.isArray(assets) || assets.length === 0) {
+    return { tool, tag: release.tag_name, release, verdict: 'UNKNOWN', reasons: ['Release has no API-listed assets'], checked, unchecked: ['asset timestamps', 'asset uploader', 'asset digests'], signals };
+  }
+  const published = time(release.published_at);
+  if (published === undefined) unchecked.push('release published_at missing');
+  else checked.push('asset updated_at against release published_at');
+  const author = release.author?.login;
+  if (!author) unchecked.push('release author missing');
+  else checked.push('asset uploader against release author');
+  for (const asset of assets) {
+    const updated = time(asset.updated_at);
+    if (published !== undefined && updated !== undefined && updated - published > graceMinutes * 60_000) {
+      drifted = true;
+      const created = time(asset.created_at);
+      // GitHub cannot tell an asset added after publication from one deleted and re-uploaded.
+      const uploadedLate = created !== undefined && updated - created < 60_000;
+      const detail = uploadedLate
+        ? `${asset.name}: uploaded ${asset.updated_at}, more than ${graceMinutes}m after publication (added late or replaced)`
+        : `${asset.name}: updated ${asset.updated_at}, more than ${graceMinutes}m after publication`;
+      reasons.push(detail);
+      signals.push({ kind: 'late-update', asset: asset.name, detail, confidence: updated - published > 24 * 60 * 60_000 ? 'high' : 'medium' });
+    }
+    if (published !== undefined && updated === undefined) unchecked.push(`${asset.name}: updated_at missing`);
+    const uploader = asset.uploader?.login;
+    if (author && uploader && author.toLowerCase() !== uploader.toLowerCase()) {
+      const detail = `${asset.name}: uploaded by ${uploader}, release authored by ${author}`;
+      uploaderNotes.push(detail);
+      signals.push({ kind: 'different-uploader', asset: asset.name, detail, confidence: 'low' });
+    }
+    if (author && !uploader) unchecked.push(`${asset.name}: uploader missing`);
+    if (!normalizedDigest(asset.digest)) unchecked.push(`${asset.name}: SHA-256 digest unavailable`);
+  }
+  const pinned = tool.evidence.sha256?.toLowerCase();
+  const assetUrl = tool.evidence.assetUrl;
+  if (pinned && assetUrl && releaseAssetUrl(assetUrl)) {
+    const asset = matchingAsset(assets, assetUrl);
+    if (!asset) unchecked.push('Homebrew URL has no matching release asset');
+    else {
+      const live = normalizedDigest(asset.digest);
+      if (!live) unchecked.push('Homebrew comparison: current digest unavailable');
+      else {
+        checked.push('Homebrew pinned SHA-256 against current release asset digest');
+        if (`sha256:${pinned}` !== live) {
+          mismatch = true;
+          const detail = `${asset.name}: Homebrew pinned SHA-256 differs from current GitHub digest`;
+          reasons.push(detail);
+          signals.push({ kind: 'homebrew-mismatch', asset: asset.name, detail, confidence: 'high' });
+        }
+      }
+    }
+  } else if (tool.evidence.discoverer === 'homebrew') {
+    unchecked.push('Homebrew comparison: no pinned SHA-256 for a matching release asset URL');
+  }
+  if (release.immutable === true) checked.push('release immutable flag');
+  else if (release.immutable === false) checked.push('release immutable flag is false');
+  else unchecked.push('release immutable flag missing');
+  unchecked.push('cryptographic release attestation not verified', 'installed binary bytes not hashed');
+  reasons.push(...uploaderNotes);
+  let verdict: Result['verdict'];
+  if (mismatch) verdict = 'MISMATCH';
+  else if (drifted) verdict = 'DRIFTED';
+  else if (release.immutable === false) {
+    verdict = 'UNPROTECTED';
+    reasons.unshift('Release is mutable; no verified release attestation was checked');
+  } else if (release.immutable === true && published !== undefined && author && assets.every(a => time(a.updated_at) !== undefined && a.uploader?.login)) {
+    verdict = 'OK';
+    reasons.unshift('Release reports immutable; no late asset updates found');
+  } else {
+    verdict = 'UNKNOWN';
+    reasons.unshift('Metadata needed for a complete check is missing');
+  }
+  const confidence: Confidence | undefined = verdict === 'DRIFTED'
+    ? signals.some(signal => signal.confidence === 'high') || (signals.some(signal => signal.kind === 'late-update') && signals.some(signal => signal.kind === 'different-uploader' && !isBotUploader(signal))) ? 'high'
+      : signals.some(signal => signal.confidence === 'medium') ? 'medium' : 'low'
+    : verdict === 'MISMATCH' ? 'high' : undefined;
+  return { tool, tag: release.tag_name, verdict, reasons, checked, unchecked, confidence, signals, release };
+}
+
+export async function audit(tools: InstalledTool[], client: GitHubClient, graceMinutes = 10): Promise<Result[]> {
+  const results: Result[] = new Array(tools.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, tools.length) }, async () => {
+    while (next < tools.length) {
+      const index = next++;
+      results[index] = await auditOne(tools[index], client, graceMinutes);
+    }
+  }));
+  return results;
+}
+
+async function auditOne(tool: InstalledTool, client: GitHubClient, graceMinutes: number): Promise<Result> {
+    if (!tool.source) return { tool, verdict: 'UNKNOWN', reasons: [tool.evidence.detail.startsWith('Discovery failed:') ? tool.evidence.detail : 'GitHub repository could not be determined locally'], checked: [], unchecked: ['release metadata'], signals: [], error: tool.evidence.detail.startsWith('Discovery failed:') };
+    try {
+      const tag = tool.evidence.releaseTag ?? (tool.evidence.discoverer === 'manual' || tool.version.startsWith('v') ? tool.version : `v${tool.version}`);
+      const release = await client.release(tool.source, tag);
+      if (!release) return { tool, tag, verdict: 'UNKNOWN', reasons: [`No GitHub release found for tag ${tag}`], checked: [], unchecked: ['release metadata'], signals: [] };
+      return assess(tool, release, graceMinutes);
+    } catch (error: any) {
+      return { tool, verdict: 'UNKNOWN', reasons: [error.message ?? String(error)], checked: [], unchecked: ['release metadata'], signals: [], error: true };
+    }
+}

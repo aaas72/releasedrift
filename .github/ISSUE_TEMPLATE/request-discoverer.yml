@@ -1,0 +1,30 @@
+name: Request a discoverer
+description: Propose support for another installer or package manager
+title: "Discoverer: "
+body:
+  - type: input
+    id: manager
+    attributes:
+      label: Installer or package manager
+      placeholder: "For example: pipx"
+    validations:
+      required: true
+  - type: textarea
+    id: metadata
+    attributes:
+      label: Local metadata
+      description: Which local file or read-only command lists installed names, versions, and origin URLs? Include a redacted sample if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: mapping
+    attributes:
+      label: GitHub mapping
+      description: How can a package be mapped to an exact GitHub repository and release tag without guessing?
+    validations:
+      required: true
+  - type: textarea
+    id: edge-cases
+    attributes:
+      label: Edge cases
+      description: Note aliases, multiple installed versions, or packages that do not use GitHub releases.
