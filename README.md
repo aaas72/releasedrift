@@ -14,6 +14,16 @@ npx releasedrift watch --interval 1h
 
 Node 20 or newer is required. Authentication uses `GITHUB_TOKEN` first, then `gh auth token --hostname github.com --no-refresh`, then anonymous access. GitHub limits unauthenticated REST API use to [60 requests per hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
 
+## Why this exists
+
+On 19 October 2026, assets on five existing releases of `ovh/ovhcloud-cli` (v0.11.0 to v0.15.0) were replaced with malicious builds for about an hour and a half ([OVHcloud advisory](https://github.com/ovh/ovhcloud-cli/security/advisories/GHSA-862f-55f5-vmvw)). According to the [reporter's issue](https://github.com/ovh/ovhcloud-cli/issues/300) and [StepSecurity's analysis](https://www.stepsecurity.io/blog/ovhcloud-cli-github-release-swap-glassworm), `checksums.txt` was replaced too on some of those releases, so a hash file from the same release page matched the swapped files and proved nothing.
+
+The swap was noticed because one user's CI pinned the SHA-256 of an archive outside the release, and that check started failing. StepSecurity also reports that the Homebrew cask still pinned the checksums from the original release, so it no longer matched the swapped assets. A pinned hash that disagrees with GitHub's current asset is the kind of difference the `MISMATCH` verdict looks for.
+
+OVHcloud's advisory says the repository was not configured for release immutability. GitHub's [immutable releases](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes) setting would block this kind of swap, but it "will only apply to future releases", so releases published before it was enabled can still change. In the scan described under [Example result](#example-result), 30 of the 36 releases checked were still mutable.
+
+`releasedrift` checks the releases behind the tools on your machine and points out metadata that suggests assets changed after publish. It may help you notice a case like this sooner. It cannot prevent one, and most of what it flags has a benign explanation.
+
 ## Verdicts
 
 | Verdict | Meaning |
@@ -89,11 +99,15 @@ tidy-html5  5.8.0    htacg/tidy-html5  DRIFTED  high        macOS packages uploa
 
 In all four, assets changed after publish; this may be benign. Each asset's creation and update times are equal, which fits assets added after the release was published, such as a slow CI job or a maintainer uploading a build later. Nothing in the metadata suggests compromise, and the tool cannot prove or rule out a replacement. The `libvmaf` result is a slow CI upload and clears with `--grace 15m`. The table above is condensed from the real output.
 
-## Scope and related tools
+## Scope
 
-GitHub documents the [release](https://docs.github.com/en/rest/releases/releases) and [asset](https://docs.github.com/en/rest/releases/assets) API fields used here. If an older release omits an asset digest or other field, the report lists what it could not check. The tool does not verify GitHub's cryptographic release attestation.
+GitHub documents the [release](https://docs.github.com/en/rest/releases/releases) and [asset](https://docs.github.com/en/rest/releases/assets) API fields used here. If an older release omits an asset digest or other field, the report lists what it could not check. The tool does not verify GitHub's cryptographic release attestation. `releasedrift` focuses on local inventory and repeat checks against a saved baseline.
 
-[`release_auditor`](https://github.com/nightwatchcybersecurity/release_auditor) checks GitHub release assets for changes. Its documented usage takes a repository as input and checks five recent releases by default. [`gh release verify-asset`](https://cli.github.com/manual/gh_release_verify-asset) verifies a local asset against a release attestation. `releasedrift` focuses on local inventory and repeat checks against a saved baseline.
+## Related tools
+
+- [`gh release verify`](https://cli.github.com/manual/gh_release_verify) and [`gh release verify-asset`](https://cli.github.com/manual/gh_release_verify-asset) are consumer-side checks. They verify a release, or a local file, against the signed attestation that GitHub creates for immutable releases, so they apply to immutable releases only.
+- [`ghir`](https://github.com/suzuki-shunsuke/ghir) is maintainer-side. It makes a repository's existing releases immutable, which closes the gap left by the setting only applying to future releases. It needs write access to the repository.
+- [`release_auditor`](https://github.com/nightwatchcybersecurity/release_auditor) checks a given repository's recent releases (five by default) for assets created or modified after publication or by someone other than the release author. Its repository was archived in October 2026.
 
 ## Development
 
