@@ -2,7 +2,7 @@
 
 A tripwire for GitHub release assets, meant for CI runners and build machines that install release binaries. `releasedrift` discovers Homebrew, Go, and Cargo installs, checks the corresponding GitHub releases, and reports assets that changed after publication. Save a snapshot once, then run `releasedrift check` on a schedule: it stays quiet until a release asset changes, a pinned hash disagrees with GitHub, or an asset was uploaded late in the last 30 days.
 
-![releasedrift explaining the result for one manually mapped release](https://raw.githubusercontent.com/janheinvanasseldonk/releasedrift/main/demo.gif)
+![releasedrift checking five manually mapped releases, then explaining one result](https://raw.githubusercontent.com/janheinvanasseldonk/releasedrift/main/demo.gif)
 
 ```sh
 npx releasedrift
@@ -39,7 +39,7 @@ The default 10 minute window is configurable with `--grace 30m`. Use `--explain 
 
 Late uploads that happened more than 30 days ago are shown as notes rather than `DRIFTED`. They are common and usually benign, such as a Windows build or a signature file added days after the release, and flagging them on every run teaches people to ignore the output. The notes stay visible in `--explain` and `--json`. Change the window with `--recent 90d`, or use `--strict` to count every late upload as drift, as versions before 0.1.2 did. Without a snapshot, the default can miss an asset swapped more than 30 days before your first scan, unless a Homebrew pin catches it as `MISMATCH`; use `--strict` for a one-off audit of old releases.
 
-The default table shows one line per tool and a summary, with full reasons only for `DRIFTED` and `MISMATCH`. Use `--explain TOOL` for notes and for what was not checked.
+The default table shows one line per tool, sorted with `MISMATCH` and `DRIFTED` first, then lists tools not mapped to GitHub on a single line and ends with a summary. In a terminal it is coloured and shows progress on stderr while it scans. Colour is turned off when output is piped, when `NO_COLOR` is set, and in `--json`; `FORCE_COLOR=1` turns it on. Use `--explain TOOL` for every signal, note and unchecked field.
 
 High confidence drift means a saved snapshot changed, an asset was updated more than a day after publication, or late timing and a different human uploader occurred together. Medium confidence means an asset was updated outside the grace window. An asset uploader that differs from the release author is reported as a low confidence note but does not by itself produce `DRIFTED`: release automation such as `github-actions[bot]` commonly uploads assets for a human author, and in a real scan this pattern accounted for most uploader differences. A bot uploader also does not raise the confidence of a timing signal. Confidence describes the strength of the signal, not whether the file is malicious.
 
@@ -92,11 +92,14 @@ Most runs took about 6 s either way; the slow ones were network stalls on the te
 
 ### Example result
 
-The same scan, with default settings, reported 0 `MISMATCH`, 1 `DRIFTED`, 45 `UNPROTECTED`, 3 `OK` and 55 `UNKNOWN` (48 not mapped to GitHub, 5 releases without assets, 2 without a release for any tag tried). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. The default table ended with:
+The same scan, with default settings, reported 0 `MISMATCH`, 1 `DRIFTED`, 45 `UNPROTECTED`, 3 `OK` and 55 `UNKNOWN` (48 not mapped to GitHub, 5 releases without assets, 2 without a release for any tag tried). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. With 0.1.3 the default table for that scan is about 60 lines and starts and ends like this:
 
 ```text
-1 DRIFTED, 45 UNPROTECTED, 3 OK, 55 UNKNOWN
-Use --explain TOOL for evidence, notes and what was not checked.
+VERDICT        TOOL              VERSION         SOURCE                       DETAIL
+✖ DRIFTED      jpeg-turbo        3.2.1           libjpeg-turbo/libjpeg-turbo  4 assets uploaded after publication on 2026-12-02 (high confidence)
+▲ UNPROTECTED  age               1.3.2           FiloSottile/age              mutable release
+...
+✖ 1 drifted  ·  ▲ 45 unprotected  ·  ✔ 3 ok  ·  ? 55 unknown
 ```
 
 The one `DRIFTED` result was `jpeg-turbo` 3.2.1: four `.deb.sig` signature files were uploaded by the release author on 2 December 2026, five weeks after the release was published. That fits a maintainer adding signatures later and may be benign. With `--strict`, six more releases are `DRIFTED`, and the default run shows them as notes instead:
