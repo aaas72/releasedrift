@@ -52,7 +52,7 @@ export class GitHubClient {
     const missedAt = Date.parse(cache.misses?.[path] ?? '');
     if (Number.isFinite(missedAt) && Date.now() - missedAt < MISS_TTL_MS) return undefined;
     const prior = cache.entries[path];
-    const response = await this.request(`https://api.github.com${path}`, {
+    const attempt = () => this.request(`https://api.github.com${path}`, {
       headers: {
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2026-03-10',
@@ -62,7 +62,9 @@ export class GitHubClient {
       },
       redirect: 'error',
       signal: AbortSignal.timeout(8000)
-    }).catch((error: any) => {
+    });
+    // One retry for a dropped connection or a timeout.
+    const response = await attempt().catch(() => attempt()).catch((error: any) => {
       const reason = error?.name === 'TimeoutError' ? 'timed out after 8 s' : error?.cause?.code ?? error?.message ?? String(error);
       throw new GitHubError(`Network error reaching api.github.com: ${reason}`, 0);
     });
@@ -89,7 +91,9 @@ export class GitHubClient {
       }
       throw new GitHubError(`GitHub API returned ${response.status} for ${path}`, response.status);
     }
-    const release = await response.json() as Release;
+    const release = await response.json().catch((error: any) => {
+      throw new GitHubError(`Network error reaching api.github.com: ${error?.name === 'TimeoutError' ? 'timed out after 8 s' : error?.message ?? String(error)}`, 0);
+    }) as Release;
     if (!release || typeof release.tag_name !== 'string') throw new GitHubError(`Unexpected GitHub release response for ${path}`, 200);
     const etag = response.headers.get('etag');
     if (etag) {

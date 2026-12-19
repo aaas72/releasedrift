@@ -239,3 +239,17 @@ test('old late uploads are notes unless strict', () => {
   const wide = assess({ ...tool, version: 'v0.15.0' }, ovhStyle, 10, { ...later, recentMs: 90 * 24 * 60 * 60_000 });
   assert.equal(wide.verdict, 'DRIFTED');
 });
+
+test('a dropped connection is retried once', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls++;
+    if (calls === 1) throw new TypeError('fetch failed');
+    return new Response(JSON.stringify(release), { status: 200 });
+  };
+  assert.equal((await new GitHubClient(request, 'token').release(tool.source, 'v1.2.3')).tag_name, 'v1.2.3');
+  assert.equal(calls, 2);
+  const failing = async () => { throw new TypeError('fetch failed'); };
+  const result = (await audit([tool], new GitHubClient(failing, 'token')))[0];
+  assert.match(result.reasons[0], /Network error reaching api\.github\.com/);
+});

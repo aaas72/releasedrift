@@ -23,6 +23,7 @@ Options:
   --strict           Count every late upload as drift, however old
   --interval DURATION  Watch interval (default: 1h)
   --json             Machine-readable results
+  --all              List every tool, including unprotected and OK ones
   --version          Show the version
   --help             Show this help
 
@@ -32,7 +33,7 @@ Unauthenticated requests are limited to 60/hour.
 Exit codes: 0 no detected drift, 1 DRIFTED or MISMATCH, 2 error or incomplete check.
 `;
 
-interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; recent: number; strict: boolean; interval: number; json: boolean }
+interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; recent: number; strict: boolean; all: boolean; interval: number; json: boolean }
 
 function duration(value: string): number {
   const match = /^(\d+)(s|m|h|d)$/.exec(value);
@@ -54,6 +55,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
   let interval = duration('1h');
   let recent = DEFAULT_RECENT_MS;
   let strict = false;
+  let all = false;
   let json = false;
   let commandSeen = false;
   for (let i = 0; i < args.length; i++) {
@@ -62,6 +64,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     if (arg === '--version' || arg === '-v') return 'version';
     if (arg === '--json') { json = true; continue; }
     if (arg === '--strict') { strict = true; continue; }
+    if (arg === '--all') { all = true; continue; }
     if (arg === '--map' || arg === '--grace' || arg === '--interval' || arg === '--explain' || arg === '--recent') {
       const value = args[++i];
       if (!value) throw new Error(`${arg} needs a value`);
@@ -78,7 +81,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     throw new Error(`Unknown argument ${arg}`);
   }
   if (explain && command !== 'check') throw new Error('--explain is available with check only');
-  return { command, map, explain, grace, recent, strict, interval, json };
+  return { command, map, explain, grace, recent, strict, all, interval, json };
 }
 
 async function discover(map?: string): Promise<InstalledTool[]> {
@@ -143,7 +146,7 @@ async function main(): Promise<void> {
   if (options === 'version') { process.stdout.write(`${version()}\n`); return; }
   do {
     const results = await runOnce(options);
-    process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explain(results) : table(results, detectStyle(process.stdout)));
+    process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explain(results) : table(results, detectStyle(process.stdout), options.all));
     const critical = results.some(result => result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH');
     if (critical) {
       if (options.command === 'watch') process.stderr.write('Release drift detected. Stopping watch.\n');

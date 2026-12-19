@@ -22,6 +22,18 @@ function fit(text: string, width: number): string {
   return text.length > width ? text.slice(0, Math.max(0, width - 1)) + '…' : text;
 }
 
+function wrap(text: string, width: number): string[] {
+  if (!Number.isFinite(width) || text.length <= width) return [text];
+  const out: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    if (line && line.length + 1 + word.length > width) { out.push(line); line = word; }
+    else line = line ? `${line} ${word}` : word;
+  }
+  if (line) out.push(line);
+  return out.map(part => fit(part, width));
+}
+
 function day(value: string): string { return value.slice(0, 10); }
 
 function plural(count: number, word: string): string { return `${count} ${word}${count === 1 ? '' : 's'}`; }
@@ -47,9 +59,9 @@ export function detail(result: Result): string {
     if (late.length) {
       const dates = late.map(signal => /(?:uploaded|updated) (\S+),/.exec(signal.detail)?.[1]).filter((value): value is string => !!value).sort();
       const when = dates.length ? ` on ${day(dates[0])}${day(dates[dates.length - 1]) !== day(dates[0]) ? ` to ${day(dates[dates.length - 1])}` : ''}` : '';
-      parts.push(`${plural(late.length, 'asset')} uploaded after publication${when}`);
+      parts.push(`${plural(late.length, 'asset')} uploaded late${when}`);
     }
-    return `${parts.join('; ') || result.reasons[0] || 'drift detected'}${result.confidence ? ` (${result.confidence} confidence)` : ''}`;
+    return `${parts.join('; ') || result.reasons[0] || 'drift detected'}${result.confidence ? `, ${result.confidence} confidence` : ''}`;
   }
   if (result.verdict === 'UNPROTECTED') return `mutable release${suffix}`;
   if (result.verdict === 'OK') return `immutable release${suffix}`;
@@ -57,46 +69,85 @@ export function detail(result: Result): string {
   return reason.charAt(0).toLowerCase() + reason.slice(1);
 }
 
-export function table(results: Result[], style: Style): string {
+export function table(results: Result[], style: Style, all = false): string {
   if (!results.length) return 'No supported installed tools found. Add releasedrift.yml or use --map FILE.\n';
   const paint = painter(style);
   const icon = (verdict: Verdict) => icons[verdict][style.unicode ? 0 : 1];
-  const shown = results.filter(result => !unmapped(result))
+  // By default only results that need attention get a row; the rest are grouped.
+  const grouped = (result: Result) => !all && (result.verdict === 'UNPROTECTED' || result.verdict === 'OK');
+  const shown = results.filter(result => !unmapped(result) && !grouped(result))
     .sort((a, b) => order.indexOf(a.verdict) - order.indexOf(b.verdict) || a.tool.name.localeCompare(b.tool.name) || a.tool.version.localeCompare(b.tool.version));
   const hidden = results.filter(unmapped);
   const lines: string[] = [];
   if (shown.length) {
     const source = (result: Result) => result.tool.source ? `${result.tool.source.owner}/${result.tool.source.repo}` : 'unmapped';
     const cap = (values: string[], header: string, max: number) => Math.min(max, Math.max(header.length, ...values.map(value => value.length)));
-    const widths = {
-      verdict: 2 + Math.max(...shown.map(result => result.verdict.length)),
-      tool: cap(shown.map(result => result.tool.name), 'TOOL', 24),
-      version: cap(shown.map(result => result.tool.version), 'VERSION', 14),
-      source: cap(shown.map(source), 'SOURCE', 32)
-    };
-    const used = widths.verdict + widths.tool + widths.version + widths.source + 8;
-    const room = style.width ? Math.max(20, style.width - used - 1) : Infinity;
+    interface Column { header: string; width: number; value: (result: Result) => string; bold?: boolean }
+    const columns: Column[] = [
+      { header: 'TOOL', width: cap(shown.map(result => result.tool.name), 'TOOL', 24), value: result => result.tool.name, bold: true },
+      { header: 'VERSION', width: cap(shown.map(result => result.tool.version), 'VERSION', 14), value: result => result.tool.version },
+      { header: 'SOURCE', width: cap(shown.map(source), 'SOURCE', 32), value: source }
+    ];
+    const verdictWidth = 2 + Math.max(...shown.map(result => result.verdict.length));
+    const total = () => verdictWidth + columns.reduce((sum, column) => sum + column.width + 2, 0) + 2;
+    // On narrow terminals drop or shrink columns instead of wrapping rows.
+    if (style.width) {
+      const shrink = [
+        () => { const i = columns.findIndex(column => column.header === 'SOURCE'); if (i < 0) return false; columns.splice(i, 1); return true; },
+        () => { const tool = columns[0]; if (tool.width <= 14) return false; tool.width = Math.max(4, 14); return true; },
+        () => { const version = columns.find(column => column.header === 'VERSION'); if (!version || version.width <= 10) return false; version.width = 10; return true; },
+        () => { const i = columns.findIndex(column => column.header === 'VERSION'); if (i < 0) return false; columns.splice(i, 1); return true; }
+      ];
+      // Shrink while the detail column would be narrower than 40; only drop VERSION below 24.
+      shrink.forEach((step, i) => { if (total() + (i === shrink.length - 1 ? 24 : 40) > style.width!) step(); });
+    }
+    const room = style.width ? Math.max(12, style.width - total() - 1) : Infinity;
     const cell = (text: string, width: number) => fit(text, width).padEnd(width);
-    lines.push(paint(`${'VERDICT'.padEnd(widths.verdict)}  ${cell('TOOL', widths.tool)}  ${cell('VERSION', widths.version)}  ${cell('SOURCE', widths.source)}  DETAIL`.trimEnd(), 'dim'));
+    lines.push(paint([fit('VERDICT', verdictWidth).padEnd(verdictWidth), ...columns.map(column => cell(column.header, column.width)), 'DETAIL'].join('  '), 'dim'));
     for (const result of shown) {
-      const verdict = paint(`${icon(result.verdict)} ${result.verdict}`.padEnd(widths.verdict), ...tone[result.verdict]);
       const important = result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH';
-      const text = fit(detail(result), room);
-      lines.push(`${verdict}  ${paint(cell(result.tool.name, widths.tool), ...(important ? ['bold'] as const : []))}  ${paint(cell(result.tool.version, widths.version), 'dim')}  ${paint(cell(source(result), widths.source), 'dim')}  ${important ? text : paint(text, 'dim')}`.trimEnd());
+      const verdict = paint(`${icon(result.verdict)} ${result.verdict}`.padEnd(verdictWidth), ...tone[result.verdict]);
+      const cells = columns.map(column => paint(cell(column.value(result), column.width), ...(column.bold ? (important ? ['bold'] as const : []) : ['dim'] as const)));
+      if (!important) {
+        lines.push([verdict, ...cells, paint(fit(detail(result), room), 'dim')].join('  ').trimEnd());
+        continue;
+      }
+      // Flagged rows wrap their detail under the DETAIL column instead of cutting it off.
+      const wrapped = wrap(detail(result), room);
+      lines.push([verdict, ...cells, wrapped[0]].join('  ').trimEnd());
+      const indent = ' '.repeat(total() - 0);
+      for (const rest of wrapped.slice(1)) lines.push(indent + rest);
     }
   }
-  if (hidden.length) {
-    const names = [...new Set(hidden.map(result => result.tool.name))].join(', ');
-    const label = `${plural(hidden.length, 'tool')} not mapped to a GitHub repository: `;
-    const room = style.width ? Math.max(20, style.width - label.length - 1) : Infinity;
-    lines.push('', paint(label + fit(names, room), 'dim'));
-  }
+  const group = (items: Result[], label: string, colour: (keyof typeof codes)[], nameStyle: (keyof typeof codes)[]) => {
+    if (!items.length) return;
+    const names = [...new Set(items.map(result => result.tool.name))];
+    const head = `${label}: `;
+    const room = style.width ? Math.max(20, style.width - head.length - 1) : Infinity;
+    let list = names.join(', ');
+    if (list.length > room) {
+      // Cut at a name boundary and say how many were left out.
+      let kept = names.length;
+      const tail = (n: number) => `, and ${names.length - n} more`;
+      while (kept > 1 && names.slice(0, kept).join(', ').length + tail(kept).length > room) kept--;
+      list = names.slice(0, kept).join(', ') + tail(kept);
+    }
+    lines.push(paint(head, ...colour) + paint(list, ...nameStyle));
+  };
+  const okay = results.filter(result => grouped(result) && result.verdict === 'OK');
+  const open = results.filter(result => grouped(result) && result.verdict === 'UNPROTECTED');
+  if (okay.length || open.length || hidden.length) lines.push('');
+  group(open, `${icon('UNPROTECTED')} ${open.length} mutable`, tone.UNPROTECTED, ['dim']);
+  group(okay, `${icon('OK')} ${okay.length} immutable`, tone.OK, ['dim']);
+  group(hidden, `${icon('UNKNOWN')} ${hidden.length} not on GitHub`, ['dim'], ['dim']);
   const counts = new Map<Verdict, number>();
   for (const result of results) counts.set(result.verdict, (counts.get(result.verdict) ?? 0) + 1);
   const summary = order.filter(verdict => counts.has(verdict)).map(verdict => paint(`${icon(verdict)} ${counts.get(verdict)} ${verdict.toLowerCase()}`, ...tone[verdict]));
   lines.push('', summary.join(paint('  ·  ', 'dim')));
   const problem = counts.has('DRIFTED') || counts.has('MISMATCH');
-  lines.push(paint(problem ? 'Review flagged tools with --explain TOOL before acting; many late uploads are benign.' : 'Use --explain TOOL for evidence, notes and what was not checked.', 'dim'));
+  const more = !all && (okay.length || open.length) ? ' --all lists every tool.' : '';
+  const hint = (problem ? 'Review flagged tools with --explain TOOL before acting; many late uploads are benign.' : 'Use --explain TOOL for evidence, notes and what was not checked.') + more;
+  lines.push(paint(style.width && hint.length >= style.width ? (problem ? 'Review flagged tools with --explain TOOL.' : 'Details: --explain TOOL.') + (more && style.width > 60 ? more : '') : hint, 'dim'));
   return lines.join('\n') + '\n';
 }
 

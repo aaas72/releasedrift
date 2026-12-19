@@ -39,7 +39,7 @@ The default 10 minute window is configurable with `--grace 30m`. Use `--explain 
 
 Late uploads that happened more than 30 days ago are shown as notes rather than `DRIFTED`. They are common and usually benign, such as a Windows build or a signature file added days after the release, and flagging them on every run teaches people to ignore the output. The notes stay visible in `--explain` and `--json`. Change the window with `--recent 90d`, or use `--strict` to count every late upload as drift, as versions before 0.1.2 did. Without a snapshot, the default can miss an asset swapped more than 30 days before your first scan, unless a Homebrew pin catches it as `MISMATCH`; use `--strict` for a one-off audit of old releases.
 
-The default table shows one line per tool, sorted with `MISMATCH` and `DRIFTED` first, then lists tools not mapped to GitHub on a single line and ends with a summary. In a terminal it is coloured and shows progress on stderr while it scans. Colour is turned off when output is piped, when `NO_COLOR` is set, and in `--json`; `FORCE_COLOR=1` turns it on. Use `--explain TOOL` for every signal, note and unchecked field.
+The default table gives a row to each tool that needs attention (`MISMATCH`, `DRIFTED` first, then `UNKNOWN`), lists unprotected, immutable and unmapped tools on one line each, and ends with a summary. `--all` gives every tool a row. On narrow terminals it drops the source and version columns rather than wrapping. In a terminal it is coloured and shows progress on stderr while it scans. Colour is turned off when output is piped, when `NO_COLOR` is set, and in `--json`; `FORCE_COLOR=1` turns it on. Use `--explain TOOL` for every signal, note and unchecked field.
 
 High confidence drift means a saved snapshot changed, an asset was updated more than a day after publication, or late timing and a different human uploader occurred together. Medium confidence means an asset was updated outside the grace window. An asset uploader that differs from the release author is reported as a low confidence note but does not by itself produce `DRIFTED`: release automation such as `github-actions[bot]` commonly uploads assets for a human author, and in a real scan this pattern accounted for most uploader differences. A bot uploader also does not raise the confidence of a timing signal. Confidence describes the strength of the signal, not whether the file is malicious.
 
@@ -92,13 +92,17 @@ Most runs took about 6 s either way; the slow ones were network stalls on the te
 
 ### Example result
 
-The same scan, with default settings, reported 0 `MISMATCH`, 1 `DRIFTED`, 45 `UNPROTECTED`, 3 `OK` and 55 `UNKNOWN` (48 not mapped to GitHub, 5 releases without assets, 2 without a release for any tag tried). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. With 0.1.3 the default table for that scan is about 60 lines and starts and ends like this:
+The same scan, with default settings, reported 0 `MISMATCH`, 1 `DRIFTED`, 45 `UNPROTECTED`, 3 `OK` and 55 `UNKNOWN` (48 not mapped to GitHub, 5 releases without assets, 2 without a release for any tag tried). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. With 0.1.4 the default table for that scan fits on one screen:
 
 ```text
-VERDICT        TOOL              VERSION         SOURCE                       DETAIL
-✖ DRIFTED      jpeg-turbo        3.2.1           libjpeg-turbo/libjpeg-turbo  4 assets uploaded after publication on 2026-12-02 (high confidence)
-▲ UNPROTECTED  age               1.3.2           FiloSottile/age              mutable release
+VERDICT    TOOL            VERSION         SOURCE                       DETAIL
+✖ DRIFTED  jpeg-turbo      3.2.1           libjpeg-turbo/libjpeg-turbo  4 assets uploaded late on 2026-12-02, high confidence
+? UNKNOWN  argon2          20190702_1      P-H-C/phc-winner-argon2      release has no API-listed assets
 ...
+▲ 45 mutable: age, brotli, c-ares, fd, fmt, fzf, gd, icu4c@78, icu4c@79, kitty, libavif, …, and 23 more
+✔ 3 immutable: ada-url, gh, openssl@4
+? 48 not on GitHub: aom, apr, apr-util, autoconf, ca-certificates, curl, dav1d, ffmpeg, …, and 32 more
+
 ✖ 1 drifted  ·  ▲ 45 unprotected  ·  ✔ 3 ok  ·  ? 55 unknown
 ```
 
