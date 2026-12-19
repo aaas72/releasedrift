@@ -1,6 +1,6 @@
 # releasedrift
 
-Audit installed tools against their GitHub release assets. `releasedrift` discovers Homebrew, Go, and Cargo installs, checks the corresponding releases, and reports signs of asset replacement. A local snapshot lets you detect changes after your first scan.
+A tripwire for GitHub release assets, meant for CI runners and build machines that install release binaries. `releasedrift` discovers Homebrew, Go, and Cargo installs, checks the corresponding GitHub releases, and reports assets that changed after publication. Save a snapshot once, then run `releasedrift check` on a schedule: it stays quiet until a release asset changes, a pinned hash disagrees with GitHub, or an asset was uploaded late in the last 30 days.
 
 ![releasedrift explaining the result for one manually mapped release](https://raw.githubusercontent.com/janheinvanasseldonk/releasedrift/main/demo.gif)
 
@@ -10,6 +10,7 @@ npx releasedrift snapshot
 npx releasedrift check
 npx releasedrift --explain ovhcloud-cli
 npx releasedrift watch --interval 1h
+npx releasedrift --strict
 ```
 
 Node 20 or newer is required. Authentication uses `GITHUB_TOKEN` first, then `gh auth token --hostname github.com --no-refresh`, then anonymous access. GitHub limits unauthenticated REST API use to [60 requests per hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
@@ -20,21 +21,25 @@ On 19 October 2026, assets on five existing releases of `ovh/ovhcloud-cli` (v0.1
 
 The swap was noticed because one user's CI pinned the SHA-256 of an archive outside the release, and that check started failing. StepSecurity also reports that the Homebrew cask still pinned the checksums from the original release, so it no longer matched the swapped assets. A pinned hash that disagrees with GitHub's current asset is the kind of difference the `MISMATCH` verdict looks for.
 
-OVHcloud's advisory says the repository was not configured for release immutability. GitHub's [immutable releases](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes) setting would block this kind of swap, but it "will only apply to future releases", so releases published before it was enabled can still change. In the scan described under [Example result](#example-result), 30 of the 36 releases checked were still mutable.
+OVHcloud's advisory says the repository was not configured for release immutability. GitHub's [immutable releases](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes) setting would block this kind of swap, but it "will only apply to future releases", so releases published before it was enabled can still change. In the scan described under [Example result](#example-result), 46 of the 49 releases checked were still mutable.
 
-`releasedrift` checks the releases behind the tools on your machine and points out metadata that suggests assets changed after publish. It may help you notice a case like this sooner. It cannot prevent one, and most of what it flags has a benign explanation.
+`releasedrift` checks the releases behind the tools on a machine and points out metadata that suggests assets changed after publish. Run on a schedule against a saved snapshot, it may help you notice a case like this sooner. It cannot prevent one, and much of what it reports has a benign explanation.
 
 ## Verdicts
 
 | Verdict | Meaning |
 | --- | --- |
-| `DRIFTED` | An asset was uploaded or updated more than 10 minutes after publication, or changed since your local snapshot. Each signal and the overall verdict carry a confidence level. |
+| `DRIFTED` | An asset changed since your local snapshot, or was uploaded or updated more than 10 minutes after publication within the last 30 days. Each signal and the overall verdict carry a confidence level. |
 | `MISMATCH` | A Homebrew SHA-256 for the same `releases/download` asset URL differs from GitHub's current asset digest. Source archives are never used for this comparison. |
 | `UNPROTECTED` | GitHub reports that the release is mutable. No release attestation was verified by this tool. |
-| `OK` | GitHub reports that the release is immutable and the available timestamps and uploader fields show no drift. This does not verify its attestation or the bytes installed on your machine. |
+| `OK` | GitHub reports that the release is immutable and the available timestamps show no recent drift. This does not verify its attestation or the bytes installed on your machine. |
 | `UNKNOWN` | The GitHub repository, release, or required metadata could not be checked. The reason is printed. |
 
 The default 10 minute window is configurable with `--grace 30m`. Use `--explain TOOL` for a detailed account of one tool's source, signals, checked fields, and gaps. Use `--json` for machine-readable results. Exit code 0 means no drift or mismatch was detected among the results, 1 means `DRIFTED` or `MISMATCH`, and 2 means an operational error or incomplete API check. `UNKNOWN` entries caused by an unmapped tool or absent release do not by themselves change the exit code.
+
+Late uploads that happened more than 30 days ago are shown as notes rather than `DRIFTED`. They are common and usually benign, such as a Windows build or a signature file added days after the release, and flagging them on every run teaches people to ignore the output. The notes stay visible in `--explain` and `--json`. Change the window with `--recent 90d`, or use `--strict` to count every late upload as drift, as versions before 0.1.2 did. Without a snapshot, the default can miss an asset swapped more than 30 days before your first scan, unless a Homebrew pin catches it as `MISMATCH`; use `--strict` for a one-off audit of old releases.
+
+The default table shows one line per tool and a summary, with full reasons only for `DRIFTED` and `MISMATCH`. Use `--explain TOOL` for notes and for what was not checked.
 
 High confidence drift means a saved snapshot changed, an asset was updated more than a day after publication, or late timing and a different human uploader occurred together. Medium confidence means an asset was updated outside the grace window. An asset uploader that differs from the release author is reported as a low confidence note but does not by itself produce `DRIFTED`: release automation such as `github-actions[bot]` commonly uploads assets for a human author, and in a real scan this pattern accounted for most uploader differences. A bot uploader also does not raise the confidence of a timing signal. Confidence describes the strength of the signal, not whether the file is malicious.
 
@@ -54,7 +59,7 @@ ovhcloud-cli: ovh/ovhcloud-cli@v0.15.0
 mytool: owner/repo@1.2.3
 ```
 
-The map uses the simple `name: owner/repo@version` format shown above. The version in a manual map is the exact GitHub tag. For automatically discovered tools, `releasedrift` uses a tag found in a Homebrew release or archive URL when the installed version matches the current definition. Otherwise it prepends `v` to an unprefixed version. Each mapped tool makes one `GET /repos/{owner}/{repo}/releases/tags/{tag}` request. If the project uses another tag convention, set the exact tag in the manual map. Full YAML features are not supported.
+The map uses the simple `name: owner/repo@version` format shown above. The version in a manual map is the exact GitHub tag. For automatically discovered tools, `releasedrift` tries up to four tags in order and uses the first release it finds: the tag in a Homebrew release or archive URL when the installed version matches the current definition; the same URL pattern with the installed version (for example `openssl-3.6.1` or `release-2.1.12-stable`); the version with a `v` prefix; and the version without one. Homebrew revision suffixes such as `_1` are dropped. Each try is one `GET /repos/{owner}/{repo}/releases/tags/{tag}` request, and `--explain` shows which tags were tried. Tags that return 404 are remembered in the cache for six hours. If the project uses another tag convention, set the exact tag in the manual map. Full YAML features are not supported.
 
 ## Snapshots
 
@@ -76,28 +81,39 @@ The CLI's own HTTP requests go only to `api.github.com`, and redirects are rejec
 
 ### Measured timing
 
-Full inventory scans, measured on 19 December 2026 on an Apple M1 Pro with macOS 26.3, Node 25 and an authenticated `gh` token. The inventory was 104 Homebrew formulae and casks, of which 56 mapped to a GitHub repository and 36 had a matching release. Each run was `releasedrift --json` with a fresh `RELEASEDRIFT_HOME`; a cold run started with an empty cache and the warm run followed it.
+Full inventory scans with version 0.1.2, measured on 19 December 2026 on an Apple M1 Pro with macOS 26.3, Node 25 and an authenticated `gh` token. The inventory was 104 Homebrew formulae and casks, of which 56 mapped to a GitHub repository and 54 had a matching release. Each run was `releasedrift --json` with a fresh `RELEASEDRIFT_HOME`; a cold run started with an empty cache and the warm run followed it.
 
-| Run | Five runs (s) | Median |
+| Run | Ten runs (s) | Median |
 | --- | --- | --- |
-| Cold | 5.48, 5.52, 11.41, 16.19, 16.79 | **11.4 s** |
-| Warm | 5.48, 5.64, 5.73, 7.18, 15.40 | **5.7 s** |
+| Cold | 5.68, 5.74, 5.89, 6.06, 6.17, 6.25, 9.23, 12.58, 16.11, 17.57 | **6.2 s** |
+| Warm | 5.67, 5.73, 5.74, 5.74, 6.05, 10.42, 14.98, 15.42, 16.48, 17.52 | **8.2 s** |
 
-The spread comes from GitHub API latency; the fastest cold and warm runs were about the same. Homebrew inventory took 0.6 to 0.8 s of each run. The cache mainly saves rate limit rather than time: cold runs used about 55 rate-limited requests and warm runs about 18, which matches the 18 tag lookups that found no release and are not cached. Your timing will depend on the number of mapped tools and on the network.
+Most runs took about 6 s either way; the slow ones were network stalls on the test machine (some requests hit the 8 second timeout). Homebrew inventory took 0.6 to 0.8 s of each run. The cache saves rate limit rather than time: cold runs used 55 to 57 rate-limited requests and warm runs 0 to 3, because releases are revalidated with ETags and tags that were not found are cached. Your timing will depend on the number of mapped tools and on the network.
 
 ### Example result
 
-The same scan reported 2 `OK`, 30 `UNPROTECTED`, 4 `DRIFTED`, 0 `MISMATCH` and 68 `UNKNOWN` (48 not mapped to GitHub, 18 without a release for the expected tag, 2 releases without assets). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. The four `DRIFTED` results, reviewed with `--explain`, all mean assets changed after publish and may be benign:
+The same scan, with default settings, reported 0 `MISMATCH`, 1 `DRIFTED`, 45 `UNPROTECTED`, 3 `OK` and 55 `UNKNOWN` (48 not mapped to GitHub, 5 releases without assets, 2 without a release for any tag tried). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. The default table ended with:
 
 ```text
-TOOL        VERSION  SOURCE            VERDICT  CONFIDENCE  FIRST SIGNAL
-libvmaf     3.2.1    Netflix/vmaf      DRIFTED  medium      vmaf-linux-i686-clang.zip uploaded 13 min after publication
-lz4         1.10.0   lz4/lz4           DRIFTED  high        Windows zips uploaded 12 days after publication
-lz4         1.11.1   lz4/lz4           DRIFTED  medium      all assets uploaded about 19 hours after publication
-tidy-html5  5.8.0    htacg/tidy-html5  DRIFTED  high        macOS packages uploaded almost 5 days later
+1 DRIFTED, 45 UNPROTECTED, 3 OK, 55 UNKNOWN
+Use --explain TOOL for evidence, notes and what was not checked.
 ```
 
-In all four, assets changed after publish; this may be benign. Each asset's creation and update times are equal, which fits assets added after the release was published, such as a slow CI job or a maintainer uploading a build later. Nothing in the metadata suggests compromise, and the tool cannot prove or rule out a replacement. The `libvmaf` result is a slow CI upload and clears with `--grace 15m`. The table above is condensed from the real output.
+The one `DRIFTED` result was `jpeg-turbo` 3.2.1: four `.deb.sig` signature files were uploaded by the release author on 2 December 2026, five weeks after the release was published. That fits a maintainer adding signatures later and may be benign. With `--strict`, six more releases are `DRIFTED`, and the default run shows them as notes instead:
+
+```text
+TOOL        VERSION  SOURCE            STRICT CONFIDENCE  FIRST LATE UPLOAD
+fmt         12.1.0   fmtlib/fmt        high               provenance file added about 7 months after publication
+libvmaf     3.2.1    Netflix/vmaf      medium             one Linux zip uploaded 13 min after publication
+lz4         1.10.0   lz4/lz4           high               Windows zips uploaded 12 days after publication
+lz4         1.11.1   lz4/lz4           medium             all assets uploaded about 19 hours after publication
+tidy-html5  5.8.0    htacg/tidy-html5  high               macOS packages uploaded almost 5 days later
+zstd        1.5.7_1  meta/zstd         high               Windows zips uploaded 9 days after publication
+```
+
+In all of these, assets changed after publish; this may be benign. Each late asset's creation and update times are equal, which fits files added after the release was published, such as a slow CI job or a maintainer uploading a build later. Nothing in the metadata suggests compromise, and the tool cannot prove or rule out a replacement. The tables above are condensed from the real output.
+
+Compared with 0.1.1 on the same machine, the tag fallback found releases for 16 of the 18 tools whose expected tag did not exist, for example `ripgrep` (tag `15.1.0`), `openssl@3` (tag `openssl-3.6.1`) and Homebrew revisions such as `zstd 1.5.7_1`. The two left are `libvpx` and `luajit`, for which GitHub has no release under any of the tags tried.
 
 ## Scope
 

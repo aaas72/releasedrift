@@ -6,7 +6,7 @@ import { goBinaries } from './discoverers/go.js';
 import { cargo } from './discoverers/cargo.js';
 import { manualMap } from './discoverers/manual.js';
 import { authToken, defaultCachePath, GitHubClient } from './github.js';
-import { audit } from './audit.js';
+import { audit, DEFAULT_RECENT_MS } from './audit.js';
 import { compareLedger, defaultLedgerPath, readLedger, writeSnapshot } from './ledger.js';
 import type { InstalledTool, Result } from './types.js';
 
@@ -18,6 +18,8 @@ Options:
   --map FILE         Manual mappings (default: ./releasedrift.yml if present)
   --explain TOOL     Show evidence and limits for one installed tool
   --grace DURATION   Late upload window (default: 10m)
+  --recent DURATION  Late uploads newer than this count as drift (default: 30d)
+  --strict           Count every late upload as drift, however old
   --interval DURATION  Watch interval (default: 1h)
   --json             Machine-readable results
   --version          Show the version
@@ -29,7 +31,7 @@ Unauthenticated requests are limited to 60/hour.
 Exit codes: 0 no detected drift, 1 DRIFTED or MISMATCH, 2 error or incomplete check.
 `;
 
-interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; interval: number; json: boolean }
+interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; recent: number; strict: boolean; interval: number; json: boolean }
 
 function duration(value: string): number {
   const match = /^(\d+)(s|m|h|d)$/.exec(value);
@@ -49,6 +51,8 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
   let explain: string | undefined;
   let grace = duration('10m');
   let interval = duration('1h');
+  let recent = DEFAULT_RECENT_MS;
+  let strict = false;
   let json = false;
   let commandSeen = false;
   for (let i = 0; i < args.length; i++) {
@@ -56,13 +60,15 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     if (arg === '--help' || arg === '-h') return undefined;
     if (arg === '--version' || arg === '-v') return 'version';
     if (arg === '--json') { json = true; continue; }
-    if (arg === '--map' || arg === '--grace' || arg === '--interval' || arg === '--explain') {
+    if (arg === '--strict') { strict = true; continue; }
+    if (arg === '--map' || arg === '--grace' || arg === '--interval' || arg === '--explain' || arg === '--recent') {
       const value = args[++i];
       if (!value) throw new Error(`${arg} needs a value`);
       if (arg === '--map') map = value;
       if (arg === '--explain') explain = value;
       if (arg === '--grace') grace = duration(value);
       if (arg === '--interval') interval = duration(value);
+      if (arg === '--recent') recent = duration(value);
       continue;
     }
     if (!arg.startsWith('-') && !commandSeen && ['check', 'snapshot', 'watch'].includes(arg)) {
@@ -71,7 +77,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     throw new Error(`Unknown argument ${arg}`);
   }
   if (explain && command !== 'check') throw new Error('--explain is available with check only');
-  return { command, map, explain, grace, interval, json };
+  return { command, map, explain, grace, recent, strict, interval, json };
 }
 
 async function discover(map?: string): Promise<InstalledTool[]> {
@@ -102,12 +108,19 @@ function table(results: Result[]): string {
   const widths = [20, 15, 28, 12, 10, 72];
   const row = (cells: string[]) => cells.map((cell, i) => compact(cell, widths[i])).join('  ').trimEnd();
   const lines = [row(header), row(widths.map(width => '-'.repeat(width)))];
+  const counts = new Map<string, number>();
   for (const result of results) {
+    counts.set(result.verdict, (counts.get(result.verdict) ?? 0) + 1);
     const source = result.tool.source ? `${result.tool.source.owner}/${result.tool.source.repo}` : 'unmapped';
-    lines.push(row([result.tool.name, result.tool.version, source, result.verdict, result.confidence ?? '', result.reasons[0] ?? '']));
-    for (const reason of result.reasons.slice(1)) lines.push(`  ${reason}`);
-    if (result.unchecked.length) lines.push(`  Not checked: ${result.unchecked.join('; ')}`);
+    const notes = result.signals.filter(signal => signal.informational);
+    const shown = result.reasons.filter(reason => !notes.some(signal => reason.startsWith(signal.detail)));
+    lines.push(row([result.tool.name, result.tool.version, source, result.verdict, result.confidence ?? '', shown[0] ?? '']));
+    // Keep the default view quiet: only drift and mismatch get their full reasons.
+    if (result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH') for (const reason of shown.slice(1)) lines.push(`  ${reason}`);
   }
+  const order = ['MISMATCH', 'DRIFTED', 'UNPROTECTED', 'OK', 'UNKNOWN'];
+  lines.push('', order.filter(verdict => counts.has(verdict)).map(verdict => `${counts.get(verdict)} ${verdict}`).join(', '));
+  lines.push('Use --explain TOOL for evidence, notes and what was not checked.');
   return lines.join('\n') + '\n';
 }
 
@@ -119,8 +132,9 @@ function explain(results: Result[]): string {
     `Discovery: ${result.tool.evidence.discoverer}, ${result.tool.evidence.detail}`,
     ...(result.tool.evidence.assetUrl ? [`Download URL: ${result.tool.evidence.assetUrl}`] : []),
     ...(result.tool.evidence.sha256 ? [`Pinned SHA-256: ${result.tool.evidence.sha256}`] : []),
-    ...result.signals.map(signal => `Signal [${signal.confidence}]: ${signal.detail}`),
-    ...result.reasons.filter(reason => !result.signals.some(signal => signal.detail === reason)).map(reason => `Reason: ${reason}`),
+    ...result.signals.filter(signal => !signal.informational).map(signal => `Signal [${signal.confidence}]: ${signal.detail}`),
+    ...result.signals.filter(signal => signal.informational).map(signal => `Note: ${signal.detail}`),
+    ...result.reasons.filter(reason => !result.signals.some(signal => reason.startsWith(signal.detail))).map(reason => `Reason: ${reason}`),
     `Checked: ${result.checked.length ? result.checked.join('; ') : 'none'}`,
     `Not checked: ${result.unchecked.length ? result.unchecked.join('; ') : 'none'}`
   ].join('\n')).join('\n\n') + '\n';
@@ -131,7 +145,7 @@ async function runOnce(options: Options): Promise<Result[]> {
   const tools = options.explain ? discovered.filter(tool => tool.name === options.explain) : discovered;
   if (options.explain && !tools.length) throw new Error(`Tool ${options.explain} was not found in local inventory`);
   const client = new GitHubClient(fetch, await authToken(), defaultCachePath());
-  const live = await audit(tools, client, options.grace / 60_000);
+  const live = await audit(tools, client, options.grace / 60_000, { strict: options.strict, recentMs: options.recent });
   await client.saveCache();
   if (options.command === 'snapshot') {
     const count = await writeSnapshot(live);

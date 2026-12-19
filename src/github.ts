@@ -7,7 +7,10 @@ import type { Release, Source } from './types.js';
 
 export type Fetch = typeof fetch;
 interface CacheEntry { etag: string; release: Release }
-interface CacheFile { version: 1; entries: Record<string, CacheEntry> }
+interface CacheFile { version: 1; entries: Record<string, CacheEntry>; misses?: Record<string, string> }
+// Tags that returned 404 are remembered for a while, so repeat scans do not
+// spend rate limit on fallback tags that do not exist.
+export const MISS_TTL_MS = 6 * 60 * 60 * 1000;
 const execFileAsync = promisify(execFile);
 
 export const defaultCachePath = () => join(process.env.RELEASEDRIFT_HOME || join(homedir(), '.releasedrift'), 'cache.json');
@@ -46,6 +49,8 @@ export class GitHubClient {
 
   private async get(path: string): Promise<Release | undefined> {
     const cache = await this.loadCache();
+    const missedAt = Date.parse(cache.misses?.[path] ?? '');
+    if (Number.isFinite(missedAt) && Date.now() - missedAt < MISS_TTL_MS) return undefined;
     const prior = cache.entries[path];
     const response = await this.request(`https://api.github.com${path}`, {
       headers: {
@@ -62,7 +67,11 @@ export class GitHubClient {
       if (!prior) throw new GitHubError('GitHub returned 304 without a cached release', 304);
       return prior.release;
     }
-    if (response.status === 404) return undefined;
+    if (response.status === 404) {
+      cache.misses = { ...cache.misses, [path]: new Date().toISOString() };
+      this.dirty = true;
+      return undefined;
+    }
     if (!response.ok) {
       const remaining = response.headers.get('x-ratelimit-remaining');
       const retry = response.headers.get('retry-after');
@@ -84,6 +93,7 @@ export class GitHubClient {
       cache.entries[path] = { etag, release };
       this.dirty = true;
     }
+    if (cache.misses?.[path]) { delete cache.misses[path]; this.dirty = true; }
     return release;
   }
 
