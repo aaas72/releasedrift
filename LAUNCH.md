@@ -32,7 +32,7 @@ Everything below comes from a real run. Review it again before using it in a lau
 - [x] Review each reported drift before sharing it publicly.
 - [x] Run `npm test` and `npm pack --dry-run` on the release commit.
 - [x] Confirm every GitHub Action is pinned to a full commit SHA.
-- [ ] Add a GitHub remote and enable private vulnerability reporting.
+- [x] Add a GitHub remote and enable private vulnerability reporting.
 - [ ] Authenticate to npm, publish the package, and verify `npx releasedrift --help` from the registry.
 - [x] Record `demo.tape` with VHS and inspect the output.
 - [x] Add only real findings and timings to this file.
