@@ -23,7 +23,7 @@
     "node": ">=20"
   },
   "bin": {
-    "releasedrift": "./dist/cli.js"
+    "releasedrift": "dist/cli.js"
   },
   "files": [
     "dist",
