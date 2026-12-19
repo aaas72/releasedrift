@@ -9,6 +9,7 @@ import { authToken, defaultCachePath, GitHubClient } from './github.js';
 import { audit, DEFAULT_RECENT_MS } from './audit.js';
 import { compareLedger, defaultLedgerPath, readLedger, writeSnapshot } from './ledger.js';
 import type { InstalledTool, Result } from './types.js';
+import { detectStyle, progress, table } from './render.js';
 
 const help = `releasedrift [check|snapshot|watch] [options]
 
@@ -98,32 +99,6 @@ async function discover(map?: string): Promise<InstalledTool[]> {
   return tools.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 }
 
-function compact(value: string, width: number): string {
-  return value.length > width ? value.slice(0, width - 1) + '…' : value.padEnd(width);
-}
-
-function table(results: Result[]): string {
-  if (!results.length) return 'No supported installed tools found. Add releasedrift.yml or use --map FILE.\n';
-  const header = ['TOOL', 'VERSION', 'SOURCE', 'VERDICT', 'CONFIDENCE', 'REASON'];
-  const widths = [20, 15, 28, 12, 10, 72];
-  const row = (cells: string[]) => cells.map((cell, i) => compact(cell, widths[i])).join('  ').trimEnd();
-  const lines = [row(header), row(widths.map(width => '-'.repeat(width)))];
-  const counts = new Map<string, number>();
-  for (const result of results) {
-    counts.set(result.verdict, (counts.get(result.verdict) ?? 0) + 1);
-    const source = result.tool.source ? `${result.tool.source.owner}/${result.tool.source.repo}` : 'unmapped';
-    const notes = result.signals.filter(signal => signal.informational);
-    const shown = result.reasons.filter(reason => !notes.some(signal => reason.startsWith(signal.detail)));
-    lines.push(row([result.tool.name, result.tool.version, source, result.verdict, result.confidence ?? '', shown[0] ?? '']));
-    // Keep the default view quiet: only drift and mismatch get their full reasons.
-    if (result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH') for (const reason of shown.slice(1)) lines.push(`  ${reason}`);
-  }
-  const order = ['MISMATCH', 'DRIFTED', 'UNPROTECTED', 'OK', 'UNKNOWN'];
-  lines.push('', order.filter(verdict => counts.has(verdict)).map(verdict => `${counts.get(verdict)} ${verdict}`).join(', '));
-  lines.push('Use --explain TOOL for evidence, notes and what was not checked.');
-  return lines.join('\n') + '\n';
-}
-
 function explain(results: Result[]): string {
   return results.map(result => [
     `${result.tool.name} ${result.tool.version}: ${result.verdict}${result.confidence ? ` (confidence: ${result.confidence})` : ''}`,
@@ -141,12 +116,19 @@ function explain(results: Result[]): string {
 }
 
 async function runOnce(options: Options): Promise<Result[]> {
-  const discovered = await discover(options.map);
-  const tools = options.explain ? discovered.filter(tool => tool.name === options.explain) : discovered;
-  if (options.explain && !tools.length) throw new Error(`Tool ${options.explain} was not found in local inventory`);
-  const client = new GitHubClient(fetch, await authToken(), defaultCachePath());
-  const live = await audit(tools, client, options.grace / 60_000, { strict: options.strict, recentMs: options.recent });
-  await client.saveCache();
+  const status = progress(process.stderr, detectStyle(process.stderr));
+  let live: Result[];
+  try {
+    status.update('Reading local inventory');
+    const discovered = await discover(options.map);
+    const tools = options.explain ? discovered.filter(tool => tool.name === options.explain) : discovered;
+    if (options.explain && !tools.length) throw new Error(`Tool ${options.explain} was not found in local inventory`);
+    const client = new GitHubClient(fetch, await authToken(), defaultCachePath());
+    const mapped = tools.filter(tool => tool.source).length;
+    status.update(`Checking GitHub releases 0/${mapped}`);
+    live = await audit(tools, client, options.grace / 60_000, { strict: options.strict, recentMs: options.recent }, done => status.update(`Checking GitHub releases ${done}/${mapped}`));
+    await client.saveCache();
+  } finally { status.done(); }
   if (options.command === 'snapshot') {
     const count = await writeSnapshot(live);
     if (!options.json) process.stdout.write(`Saved ${count} release snapshot${count === 1 ? '' : 's'} to ${defaultLedgerPath()}\n`);
@@ -161,7 +143,7 @@ async function main(): Promise<void> {
   if (options === 'version') { process.stdout.write(`${version()}\n`); return; }
   do {
     const results = await runOnce(options);
-    process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explain(results) : table(results));
+    process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explain(results) : table(results, detectStyle(process.stdout)));
     const critical = results.some(result => result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH');
     if (critical) {
       if (options.command === 'watch') process.stderr.write('Release drift detected. Stopping watch.\n');

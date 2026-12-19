@@ -132,13 +132,15 @@ export function assess(tool: InstalledTool, release: Release, graceMinutes = 10,
   return { tool, tag: release.tag_name, verdict, reasons, checked, unchecked, confidence, signals, release };
 }
 
-export async function audit(tools: InstalledTool[], client: GitHubClient, graceMinutes = 10, policy: Policy = {}): Promise<Result[]> {
+export async function audit(tools: InstalledTool[], client: GitHubClient, graceMinutes = 10, policy: Policy = {}, onProgress?: (mappedDone: number) => void): Promise<Result[]> {
   const results: Result[] = new Array(tools.length);
   let next = 0;
+  let mappedDone = 0;
   await Promise.all(Array.from({ length: Math.min(4, tools.length) }, async () => {
     while (next < tools.length) {
       const index = next++;
       results[index] = await auditOne(tools[index], client, graceMinutes, policy);
+      if (tools[index].source) onProgress?.(++mappedDone);
     }
   }));
   return results;

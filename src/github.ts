@@ -62,6 +62,9 @@ export class GitHubClient {
       },
       redirect: 'error',
       signal: AbortSignal.timeout(8000)
+    }).catch((error: any) => {
+      const reason = error?.name === 'TimeoutError' ? 'timed out after 8 s' : error?.cause?.code ?? error?.message ?? String(error);
+      throw new GitHubError(`Network error reaching api.github.com: ${reason}`, 0);
     });
     if (response.status === 304) {
       if (!prior) throw new GitHubError('GitHub returned 304 without a cached release', 304);
