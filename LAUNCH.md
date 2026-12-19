@@ -13,7 +13,7 @@ Everything below comes from a real run. Review it again before using it in a lau
 - Machine and OS: Apple M1 Pro, macOS 26.3, Node 25
 - Inventory size: 104 Homebrew formulae and casks (no Go or Cargo installs on this machine)
 - GitHub releases checked: 36 (56 tools mapped to a GitHub repository; 18 had no release for the expected tag, 2 had a release without assets)
-- `DRIFTED`: 4, all reviewed with `--explain`. In each case the late assets have equal creation and update times, so they look added after publication rather than edited in place:
+- `DRIFTED`: 4, all reviewed with `--explain`. Assets changed after publish; may be benign. In each case the late assets have equal creation and update times, which fits a slow CI upload or a maintainer adding a build later. Nothing suggests compromise:
   - libvmaf 3.2.1 (Netflix/vmaf): one Linux zip uploaded about 13 minutes after publication by CI. Clears with `--grace 15m`.
   - lz4 1.10.0 (lz4/lz4): source tarball uploaded about 10 hours and Windows zips 12 days after publication.
   - lz4 1.11.1 (lz4/lz4): all four assets uploaded about 19 hours after publication.

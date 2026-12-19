@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { homebrew } from './discoverers/homebrew.js';
 import { goBinaries } from './discoverers/go.js';
@@ -19,6 +20,7 @@ Options:
   --grace DURATION   Late upload window (default: 10m)
   --interval DURATION  Watch interval (default: 1h)
   --json             Machine-readable results
+  --version          Show the version
   --help             Show this help
 
 Mapping format: name: owner/repo@version
@@ -37,7 +39,11 @@ function duration(value: string): number {
   return seconds * 1000;
 }
 
-function parseArgs(args: string[]): Options | undefined {
+function version(): string {
+  return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+}
+
+function parseArgs(args: string[]): Options | 'version' | undefined {
   let command: Options['command'] = 'check';
   let map: string | undefined;
   let explain: string | undefined;
@@ -48,6 +54,7 @@ function parseArgs(args: string[]): Options | undefined {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--help' || arg === '-h') return undefined;
+    if (arg === '--version' || arg === '-v') return 'version';
     if (arg === '--json') { json = true; continue; }
     if (arg === '--map' || arg === '--grace' || arg === '--interval' || arg === '--explain') {
       const value = args[++i];
@@ -137,6 +144,7 @@ async function runOnce(options: Options): Promise<Result[]> {
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   if (!options) { process.stdout.write(help); return; }
+  if (options === 'version') { process.stdout.write(`${version()}\n`); return; }
   do {
     const results = await runOnce(options);
     process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explain(results) : table(results));

@@ -17,7 +17,7 @@
     "type": "git",
     "url": "git+https://github.com/janheinvanasseldonk/releasedrift.git"
   },
-  "author": "Jan-Hein",
+  "author": "Jan-Hein van Asseldonk",
   "type": "module",
   "engines": {
     "node": ">=20"

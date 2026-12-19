@@ -36,3 +36,10 @@ test('CLI snapshots and detects a later digest change without network', async ()
   assert.equal(watch.status, 1, watch.stderr);
   assert.match(watch.stderr, /Release drift detected/);
 });
+
+test('CLI prints its package version', async () => {
+  const pkg = JSON.parse(await readFile(resolve('package.json'), 'utf8'));
+  const result = spawnSync(process.execPath, [resolve('dist/cli.js'), '--version'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), pkg.version);
+});

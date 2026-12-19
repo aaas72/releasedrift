@@ -77,7 +77,7 @@ The spread comes from GitHub API latency; the fastest cold and warm runs were ab
 
 ### Example result
 
-The same scan reported 2 `OK`, 30 `UNPROTECTED`, 4 `DRIFTED`, 0 `MISMATCH` and 68 `UNKNOWN` (48 not mapped to GitHub, 18 without a release for the expected tag, 2 releases without assets). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. The four `DRIFTED` results, reviewed with `--explain`:
+The same scan reported 2 `OK`, 30 `UNPROTECTED`, 4 `DRIFTED`, 0 `MISMATCH` and 68 `UNKNOWN` (48 not mapped to GitHub, 18 without a release for the expected tag, 2 releases without assets). Homebrew's pinned SHA-256 matched GitHub's digest for all 11 release assets where both were available. The four `DRIFTED` results, reviewed with `--explain`, all mean assets changed after publish and may be benign:
 
 ```text
 TOOL        VERSION  SOURCE            VERDICT  CONFIDENCE  FIRST SIGNAL
@@ -87,7 +87,7 @@ lz4         1.11.1   lz4/lz4           DRIFTED  medium      all assets uploaded 
 tidy-html5  5.8.0    htacg/tidy-html5  DRIFTED  high        macOS packages uploaded almost 5 days later
 ```
 
-In each case the asset's creation and update times are equal, so these look like assets added after the release was published rather than edited in place. That is not proof either way. The `libvmaf` result is a slow CI upload and clears with `--grace 15m`. The table above is condensed from the real output.
+In all four, assets changed after publish; this may be benign. Each asset's creation and update times are equal, which fits assets added after the release was published, such as a slow CI job or a maintainer uploading a build later. Nothing in the metadata suggests compromise, and the tool cannot prove or rule out a replacement. The `libvmaf` result is a slow CI upload and clears with `--grace 15m`. The table above is condensed from the real output.
 
 ## Scope and related tools
 
