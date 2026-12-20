@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { homebrew } from './discoverers/homebrew.js';
 import { goBinaries } from './discoverers/go.js';
 import { cargo } from './discoverers/cargo.js';
@@ -15,8 +16,13 @@ const help = `releasedrift [check|snapshot|watch] [options]
 
 Audit installed tools against their GitHub release metadata.
 
+Typical use: run "releasedrift snapshot" once, then "releasedrift check" on a
+schedule. Check exits 1 when a release asset changed since the snapshot.
+
 Options:
   --map FILE         Manual mappings (default: ./releasedrift.yml if present)
+  --map-only         Check only the manual map; skip Homebrew, Go and Cargo
+  --ledger FILE      Snapshot file (default: ~/.releasedrift/ledger.json)
   --explain TOOL     Show evidence and limits for one installed tool
   --grace DURATION   Late upload window (default: 10m)
   --recent DURATION  Late uploads newer than this count as drift (default: 30d)
@@ -33,7 +39,7 @@ Unauthenticated requests are limited to 60/hour.
 Exit codes: 0 no detected drift, 1 DRIFTED or MISMATCH, 2 error or incomplete check.
 `;
 
-interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; recent: number; strict: boolean; all: boolean; interval: number; json: boolean }
+interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; recent: number; strict: boolean; all: boolean; mapOnly: boolean; ledger?: string; interval: number; json: boolean }
 
 function duration(value: string): number {
   const match = /^(\d+)(s|m|h|d)$/.exec(value);
@@ -56,6 +62,8 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
   let recent = DEFAULT_RECENT_MS;
   let strict = false;
   let all = false;
+  let mapOnly = false;
+  let ledger: string | undefined;
   let json = false;
   let commandSeen = false;
   for (let i = 0; i < args.length; i++) {
@@ -65,10 +73,12 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     if (arg === '--json') { json = true; continue; }
     if (arg === '--strict') { strict = true; continue; }
     if (arg === '--all') { all = true; continue; }
-    if (arg === '--map' || arg === '--grace' || arg === '--interval' || arg === '--explain' || arg === '--recent') {
+    if (arg === '--map-only') { mapOnly = true; continue; }
+    if (arg === '--map' || arg === '--grace' || arg === '--interval' || arg === '--explain' || arg === '--recent' || arg === '--ledger') {
       const value = args[++i];
       if (!value) throw new Error(`${arg} needs a value`);
       if (arg === '--map') map = value;
+      if (arg === '--ledger') ledger = resolve(value);
       if (arg === '--explain') explain = value;
       if (arg === '--grace') grace = duration(value);
       if (arg === '--interval') interval = duration(value);
@@ -81,13 +91,13 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     throw new Error(`Unknown argument ${arg}`);
   }
   if (explain && command !== 'check') throw new Error('--explain is available with check only');
-  return { command, map, explain, grace, recent, strict, all, interval, json };
+  return { command, map, explain, grace, recent, strict, all, mapOnly, ledger, interval, json };
 }
 
-async function discover(map?: string): Promise<InstalledTool[]> {
+async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]> {
   const output: InstalledTool[] = [];
   const errors: string[] = [];
-  for (const finder of [homebrew, goBinaries, cargo]) {
+  for (const finder of mapOnly ? [] : [homebrew, goBinaries, cargo]) {
     try { output.push(...await finder.discover()); }
     catch (error: any) {
       errors.push(error.message);
@@ -96,6 +106,7 @@ async function discover(map?: string): Promise<InstalledTool[]> {
   }
   const file = resolve(map ?? 'releasedrift.yml');
   const overrides = await manualMap(file, map === undefined);
+  if (mapOnly && !overrides.length) throw new Error('--map-only needs a map: pass --map FILE or add ./releasedrift.yml');
   const manualNames = new Set(overrides.map(tool => tool.name));
   const tools = [...output.filter(tool => !manualNames.has(tool.name)), ...overrides];
   if (errors.length) process.stderr.write(errors.map(message => `Discovery: ${message}\n`).join(''));
@@ -118,12 +129,14 @@ function explain(results: Result[]): string {
   ].join('\n')).join('\n\n') + '\n';
 }
 
-async function runOnce(options: Options): Promise<Result[]> {
+interface Run { results: Result[]; live: Result[]; baseline: boolean }
+
+async function runOnce(options: Options): Promise<Run> {
   const status = progress(process.stderr, detectStyle(process.stderr));
   let live: Result[];
   try {
     status.update('Reading local inventory');
-    const discovered = await discover(options.map);
+    const discovered = await discover(options.map, options.mapOnly);
     const tools = options.explain ? discovered.filter(tool => tool.name === options.explain) : discovered;
     if (options.explain && !tools.length) throw new Error(`Tool ${options.explain} was not found in local inventory`);
     const client = new GitHubClient(fetch, await authToken(), defaultCachePath());
@@ -132,12 +145,40 @@ async function runOnce(options: Options): Promise<Result[]> {
     live = await audit(tools, client, options.grace / 60_000, { strict: options.strict, recentMs: options.recent }, done => status.update(`Checking GitHub releases ${done}/${mapped}`));
     await client.saveCache();
   } finally { status.done(); }
+  const ledgerPath = options.ledger ?? defaultLedgerPath();
   if (options.command === 'snapshot') {
-    const count = await writeSnapshot(live);
-    if (!options.json) process.stdout.write(`Saved ${count} release snapshot${count === 1 ? '' : 's'} to ${defaultLedgerPath()}\n`);
-    return live;
+    const count = await writeSnapshot(live, ledgerPath);
+    if (!options.json) process.stdout.write(`Saved ${count} release snapshot${count === 1 ? '' : 's'} to ${shown(ledgerPath)}\n`);
+    return { results: live, live, baseline: true };
   }
-  return compareLedger(live, await readLedger());
+  const ledger = await readLedger(ledgerPath);
+  return { results: compareLedger(live, ledger), live, baseline: !!ledger };
+}
+
+const shown = (path: string) => { const rel = relative(process.cwd(), path); return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : path; };
+
+const interactive = () => !!process.stdin.isTTY && !!process.stdout.isTTY && !process.env.CI;
+
+/** After a first check with no snapshot, offer to save one, or explain the next step. */
+async function firstRun(options: Options, live: Result[]): Promise<void> {
+  const ledgerPath = options.ledger ?? defaultLedgerPath();
+  const releases = live.filter(result => result.release && result.tag).length;
+  const style = detectStyle(process.stdout);
+  const dim = (text: string) => style.color ? `\u001b[2m${text}\u001b[22m` : text;
+  const next = 'Then run "releasedrift check" on a schedule (cron, launchd or CI); it exits 1 when an asset changes.';
+  if (!releases) return;
+  if (!interactive()) {
+    process.stderr.write(`No snapshot yet. Run "releasedrift snapshot" to save a baseline of ${releases} releases. ${next}\n`);
+    return;
+  }
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await prompt.question(`\nNo snapshot yet. Save these ${releases} releases as your baseline? [y/N] `);
+    if (/^y(es)?$/i.test(answer.trim())) {
+      const count = await writeSnapshot(live, ledgerPath);
+      process.stdout.write(`Saved ${count} release snapshot${count === 1 ? '' : 's'} to ${shown(ledgerPath)}\n${dim(next)}\n`);
+    } else process.stdout.write(dim(`Skipped. Save one later with "releasedrift snapshot". ${next}`) + '\n');
+  } finally { prompt.close(); }
 }
 
 async function main(): Promise<void> {
@@ -145,8 +186,9 @@ async function main(): Promise<void> {
   if (!options) { process.stdout.write(help); return; }
   if (options === 'version') { process.stdout.write(`${version()}\n`); return; }
   do {
-    const results = await runOnce(options);
+    const { results, live, baseline } = await runOnce(options);
     process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explain(results) : table(results, detectStyle(process.stdout), options.all));
+    if (options.command === 'check' && !baseline && !options.json && !options.explain) await firstRun(options, live);
     const critical = results.some(result => result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH');
     if (critical) {
       if (options.command === 'watch') process.stderr.write('Release drift detected. Stopping watch.\n');

@@ -136,7 +136,7 @@ export function table(results: Result[], style: Style, all = false): string {
   };
   const okay = results.filter(result => grouped(result) && result.verdict === 'OK');
   const open = results.filter(result => grouped(result) && result.verdict === 'UNPROTECTED');
-  if (okay.length || open.length || hidden.length) lines.push('');
+  if ((okay.length || open.length || hidden.length) && lines.length) lines.push('');
   group(open, `${icon('UNPROTECTED')} ${open.length} mutable`, tone.UNPROTECTED, ['dim']);
   group(okay, `${icon('OK')} ${okay.length} immutable`, tone.OK, ['dim']);
   group(hidden, `${icon('UNKNOWN')} ${hidden.length} not on GitHub`, ['dim'], ['dim']);
