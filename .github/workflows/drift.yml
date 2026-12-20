@@ -19,7 +19,10 @@ jobs:
       - name: Check releases against the snapshot
         env:
           GITHUB_TOKEN: ${{ github.token }}
+        # Run outside the checkout: inside this repository npx would pick up the
+        # local package, which is also named releasedrift.
+        working-directory: ${{ runner.temp }}
         run: >
           npx --yes releasedrift@0.1.5 check
-          --map-only --map .github/releasedrift/map.yml
-          --ledger .github/releasedrift/ledger.json
+          --map-only --map "$GITHUB_WORKSPACE/.github/releasedrift/map.yml"
+          --ledger "$GITHUB_WORKSPACE/.github/releasedrift/ledger.json"

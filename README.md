@@ -72,7 +72,7 @@ jobs:
           --ledger .github/releasedrift/ledger.json
 ```
 
-This repository runs that exact [workflow](.github/workflows/drift.yml) against its own [map](.github/releasedrift/map.yml). `--map-only` skips Homebrew, Go and Cargo, so the result does not depend on what the runner has installed. When you bump a version in the map on purpose, run `snapshot` again and commit the new ledger.
+This repository runs the same check in its own [workflow](.github/workflows/drift.yml) against its [map](.github/releasedrift/map.yml); it runs from a temporary directory only because npx would otherwise pick up the local package of the same name. `--map-only` skips Homebrew, Go and Cargo, so the result does not depend on what the runner has installed. When you bump a version in the map on purpose, run `snapshot` again and commit the new ledger.
 
 ## Trusting releasedrift itself
 
