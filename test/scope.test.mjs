@@ -51,3 +51,27 @@ test('tools built from source get a warning, and --strict keeps it drift', () =>
   const deleted = { ...result('source'), signals: [{ kind: 'release-deleted', detail: 'v1.0: release deleted since snapshot', confidence: 'high' }] };
   assert.equal(applyScope([deleted], false, mac)[0].verdict, 'DRIFTED');
 });
+
+test('the exact file a package manager downloaded always counts', () => {
+  const withUrl = (install, discoverer, url, ...assets) => {
+    const value = result(install, ...assets);
+    value.tool.evidence = { ...value.tool.evidence, discoverer, assetUrl: url };
+    return value;
+  };
+  // An Intel-only cask on an Apple Silicon Mac.
+  const cask = withUrl('binary', 'homebrew', 'https://github.com/acme/app/releases/download/v2.0.0/App-2.0.0-x86_64.dmg', 'App-2.0.0-x86_64.dmg');
+  assert.equal(applyScope([cask], false, mac)[0].verdict, 'DRIFTED');
+  // Scoop installed the x64 build on Windows on ARM.
+  const scoop = withUrl('binary', 'scoop', 'https://github.com/acme/tool/releases/download/v1.0/tool_windows_amd64.zip', 'tool_windows_amd64.zip');
+  assert.equal(applyScope([scoop], false, { platform: 'win32', arch: 'arm64' })[0].verdict, 'DRIFTED');
+  // A tap formula that downloads a ready-made binary from the release.
+  const tap = withUrl('source', 'homebrew', 'https://github.com/acme/tool/releases/download/v1.0/tool_darwin_arm64.tar.gz', 'tool_darwin_arm64.tar.gz');
+  assert.equal(applyScope([tap], false, mac)[0].verdict, 'DRIFTED');
+  // Other files in the same release are still set aside.
+  const other = withUrl('binary', 'homebrew', 'https://github.com/acme/app/releases/download/v2.0.0/App-2.0.0-x86_64.dmg', 'App-2.0.0-windows.exe');
+  assert.equal(applyScope([other], false, mac)[0].verdict, 'CHANGED');
+  const mixed = withUrl('source', 'homebrew', 'https://github.com/acme/tool/releases/download/v1.0/tool-1.0.tar.gz', 'tool-1.0.tar.gz', 'tool-1.0.tar.gz.sig');
+  const [scoped] = applyScope([mixed], false, mac);
+  assert.equal(scoped.verdict, 'DRIFTED');
+  assert.equal(scoped.signals.filter(signal => !signal.informational).length, 1);
+});

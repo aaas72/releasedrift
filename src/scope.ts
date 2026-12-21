@@ -31,6 +31,12 @@ export function otherPlatform(name: string, host: Host): boolean {
 
 const scoped = (signal: Signal) => signal.kind === 'snapshot-change' || signal.kind === 'late-update';
 
+/** The file name the package manager says it downloaded, if it told us. */
+function installedAsset(url?: string): string | undefined {
+  if (!url) return undefined;
+  try { return decodeURIComponent(new URL(url).pathname.split('/').pop() ?? '') || undefined; } catch { return undefined; }
+}
+
 /**
  * Release changes only fail the check when they touch what was installed: a
  * binary from the release, for this OS and CPU. Changes to releases of tools
@@ -45,9 +51,14 @@ export function applyScope(results: Result[], strict = false, host: Host = { pla
     // A map entry is often watched from a CI runner on another OS, for files
     // people download elsewhere, so every platform counts there.
     const anyPlatform = result.tool.evidence.discoverer === 'manual';
+    // When the package manager names the exact file it downloaded, that file
+    // is yours whatever its name or the install kind says, e.g. an Intel app
+    // on an Apple Silicon Mac, or a tap formula that downloads a binary.
+    const installed = installedAsset(result.tool.evidence.assetUrl);
     let demoted = 0;
     const signals = result.signals.map(signal => {
       if (signal.informational || !scoped(signal)) return signal;
+      if (installed && signal.asset === installed) return signal;
       const scope: Signal['scope'] = source ? 'built-from-source' : !anyPlatform && signal.asset && otherPlatform(signal.asset, host) ? 'other-platform' : undefined;
       if (!scope) return signal;
       demoted++;
