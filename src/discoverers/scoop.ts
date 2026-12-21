@@ -50,7 +50,7 @@ function installed(name: string, manifest: Manifest, arch?: string): InstalledTo
   if (parts[3] === 'releases' && (!asset || parts.length !== 7)) return tool;
 
   tool.source = source;
-  tool.evidence = { discoverer: 'scoop', detail: 'installed Scoop manifest URL', releaseTag };
+  tool.evidence = { discoverer: 'scoop', install: 'binary', detail: 'installed Scoop manifest URL', releaseTag };
   if (asset) {
     tool.evidence.assetUrl = url;
     // A pin for a different default download cannot verify the selected asset.

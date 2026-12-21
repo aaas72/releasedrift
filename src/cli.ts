@@ -11,6 +11,7 @@ import { manualMap } from './discoverers/manual.js';
 import { authToken, defaultCachePath, GitHubClient } from './github.js';
 import { audit, DEFAULT_RECENT_MS } from './audit.js';
 import { compareLedger, defaultLedgerPath, readLedger, writeSnapshot } from './ledger.js';
+import { applyScope } from './scope.js';
 import type { InstalledTool, Result } from './types.js';
 import { type Style, detectStyle, explainView, progress, table } from './render.js';
 
@@ -19,7 +20,8 @@ const help = `releasedrift [check|snapshot|watch] [options]
 Audit installed tools against their GitHub release metadata.
 
 Typical use: run "releasedrift snapshot" once, then "releasedrift check" on a
-schedule. Check exits 1 when a release asset changed since the snapshot.
+schedule. Check exits 1 when a release file you installed changed, or the
+release was deleted, since the snapshot.
 
 Options:
   --map FILE         Manual mappings (default: ./releasedrift.yml if present)
@@ -30,7 +32,8 @@ Options:
   --explain TOOL     Show evidence and limits for one installed tool
   --grace DURATION   Late upload window (default: 10m)
   --recent DURATION  Late uploads newer than this count as drift (default: 30d)
-  --strict           Count every late upload as drift, however old
+  --strict           Count every change as drift: late uploads however old,
+                     other platforms' files, and tools built from source
   --interval DURATION  Watch interval (default: 1h)
   --json             Machine-readable results
   --all              List every tool, including unprotected and OK ones
@@ -40,6 +43,8 @@ Options:
 Mapping format: name: owner/repo@version
 Uses GITHUB_TOKEN, then gh auth token, then anonymous API access.
 Unauthenticated requests are limited to 60/hour.
+Changes to files you did not install (another OS or CPU, or a tool built from
+source) are shown as CHANGED and do not fail the check unless --strict is set.
 Exit codes: 0 no detected drift, 1 DRIFTED or MISMATCH, 2 error or incomplete check.
 `;
 
@@ -125,6 +130,8 @@ interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?:
 async function runOnce(options: Options): Promise<Run> {
   const status = progress(process.stderr, detectStyle(process.stderr));
   let live: Result[];
+  const ledgerPath = options.ledger ?? defaultLedgerPath();
+  const ledger = options.command === 'snapshot' ? undefined : await readLedger(ledgerPath);
   try {
     status.update('Reading local inventory');
     const discovered = await discover(options.map, options.mapOnly);
@@ -133,10 +140,9 @@ async function runOnce(options: Options): Promise<Run> {
     const client = new GitHubClient(fetch, await authToken(), defaultCachePath());
     const mapped = tools.filter(tool => tool.source).length;
     status.update(`Checking GitHub releases 0/${mapped}`);
-    live = await audit(tools, client, options.grace / 60_000, { strict: options.strict, recentMs: options.recent }, done => status.update(`Checking GitHub releases ${done}/${mapped}`));
+    live = await audit(tools, client, options.grace / 60_000, { strict: options.strict, recentMs: options.recent, snapshotted: new Set(Object.keys(ledger?.releases ?? {})) }, done => status.update(`Checking GitHub releases ${done}/${mapped}`));
     await client.saveCache();
   } finally { status.done(); }
-  const ledgerPath = options.ledger ?? defaultLedgerPath();
   if (options.command === 'snapshot') {
     const picked = options.only ? live.filter(result => options.only!.includes(result.tool.name)) : live;
     const missing = (options.only ?? []).filter(name => !live.some(result => result.tool.name === name));
@@ -144,9 +150,8 @@ async function runOnce(options: Options): Promise<Run> {
     const count = await writeSnapshot(picked, ledgerPath);
     return { results: live, live, baseline: true, saved: count };
   }
-  const ledger = await readLedger(ledgerPath);
   const taken = ledger ? Object.values(ledger.releases).map(release => release.captured_at).sort().pop() ?? null : null;
-  return { results: compareLedger(live, ledger), live, baseline: !!ledger, snapshot: taken };
+  return { results: applyScope(compareLedger(live, ledger), options.strict), live, baseline: !!ledger, snapshot: taken };
 }
 
 const shown = (path: string) => { const rel = relative(process.cwd(), path); return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : path; };
@@ -163,7 +168,7 @@ function saved(count: number, path: string, style: Style): string {
 const schedule = (style: Style) => {
   const dim = ansi(style, 2, 22);
   const cyan = ansi(style, 36, 39);
-  return `${dim('Next')}  ${cyan('releasedrift check')}${dim(' on a schedule (cron, launchd or CI).')}\n      ${dim('It exits 1 when a release asset changes.')}\n`;
+  return `${dim('Next')}  ${cyan('releasedrift check')}${dim(' on a schedule (cron, launchd or CI).')}\n      ${dim('It exits 1 when a release file you installed changes.')}\n`;
 };
 
 /** After a first check with no snapshot, offer to save one, or explain the next step. */
@@ -174,7 +179,7 @@ async function firstRun(options: Options, live: Result[]): Promise<void> {
   if (!interactive()) {
     const style = detectStyle(process.stderr);
     const dim = ansi(style, 2, 22);
-    process.stderr.write(`\n${dim('No snapshot yet. Save one with')} ${ansi(style, 36, 39)('releasedrift snapshot')}${dim(', then run')}\n${dim('releasedrift check on a schedule; it exits 1 when a release asset changes.')}\n`);
+    process.stderr.write(`\n${dim('No snapshot yet. Save one with')} ${ansi(style, 36, 39)('releasedrift snapshot')}${dim(', then run')}\n${dim('releasedrift check on a schedule; it exits 1 when a release file you installed changes.')}\n`);
     return;
   }
   const style = detectStyle(process.stdout);

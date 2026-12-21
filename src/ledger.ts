@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import type { Asset, AssetChange, AssetState, Result } from './types.js';
+import { tagCandidates } from './audit.js';
 
 export interface LedgerAsset { name: string; id?: number; digest?: string | null; created_at?: string | null; updated_at?: string | null }
 export interface LedgerRelease { captured_at: string; assets: LedgerAsset[] }
@@ -82,6 +83,16 @@ export function describe(change: AssetChange): string {
 export function compareLedger(results: Result[], ledger?: Ledger): Result[] {
   return results.map(result => {
     if (!ledger) return { ...result, unchecked: [...result.unchecked, 'no local snapshot; run releasedrift snapshot to establish a baseline'] };
+    if (!result.release && !result.error && result.tool.source) {
+      // The release is gone (404) but the snapshot says it existed: that is drift, not "not checked".
+      const source = result.tool.source;
+      const tag = tagCandidates(result.tool).find(candidate => ledger.releases[`${source.owner}/${source.repo}@${candidate}`]);
+      if (tag) {
+        const before = ledger.releases[`${source.owner}/${source.repo}@${tag}`];
+        const detail = `${tag}: release deleted since snapshot (snapshot ${when(before.captured_at).slice(0, 10)}); GitHub returns 404 for this tag`;
+        return { ...result, tag, verdict: 'DRIFTED', confidence: 'high', signals: [{ kind: 'release-deleted', detail, confidence: 'high' }, ...result.signals], reasons: [detail], checked: [...result.checked, 'release still exists, compared with local snapshot'] };
+      }
+    }
     if (!result.release || !result.tag || !result.tool.source) return result;
     const before = ledger.releases[releaseKey(result)];
     if (!before) return { ...result, unchecked: [...result.unchecked, 'no local snapshot for this release'] };

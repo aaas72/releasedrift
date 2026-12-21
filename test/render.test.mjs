@@ -54,3 +54,15 @@ test('--all gives every tool a line with its reason', () => {
   assert.match(out, /^\+ fine +1\.0\.0 +immutable release$/m);
   assert.match(out, /^\? gone +1\.0\.0 +no GitHub release found for tag v1$/m);
 });
+
+test('a change to files you did not install is a warning, not all clear', () => {
+  const signal = { kind: 'snapshot-change', asset: 'tool.exe', detail: 'tool.exe: replaced', confidence: 'high', informational: true, scope: 'other-platform', change: { asset: 'tool.exe', type: 'replaced', fields: ['digest'] } };
+  const changed = result('cli', 'CHANGED', { signals: [signal] });
+  const out = table([changed, result('fine', 'OK')], { color: false, unicode: false }, false, { snapshot: '2026-12-20T10:00:00Z' });
+  assert.match(out, /^! changed, not yours +1 {2}cli$/m);
+  assert.match(out, /^! 1 release changed, but not the files you installed\.$/m);
+  assert.match(out, /^Next {2}releasedrift --explain cli/m);
+  assert.doesNotMatch(out, /All clear/);
+  const all = table([changed], { color: false, unicode: false }, true);
+  assert.match(all, /1 asset replaced since snapshot · other platforms only/);
+});

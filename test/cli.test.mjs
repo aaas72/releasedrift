@@ -117,3 +117,30 @@ test('snapshot --only accepts one tool and leaves the rest of the baseline alone
   const wrong = spawnSync(process.execPath, [cli, 'check', '--only', 'tool'], { env, encoding: 'utf8' });
   assert.match(wrong.stderr, /--only is available with snapshot only/);
 });
+
+test('a release deleted after the snapshot fails the check, every time', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-deleted-'));
+  const map = join(home, 'map.yml');
+  await writeFile(map, 'tool: acme/tool@v1.2.3\n');
+  const cli = resolve('dist/cli.js');
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, '.releasedrift'), CARGO_HOME: join(home, 'cargo'), GOBIN: join(home, 'go', 'bin'), SCOOP: join(home, 'scoop'), PATH: join(home, 'empty'), GITHUB_TOKEN: '' };
+  const run = (args, extra = {}) => spawnSync(process.execPath, ['--import', mock, cli, ...args, '--map', map], { env: { ...env, ...extra }, encoding: 'utf8' });
+  assert.equal(run(['snapshot', '--json']).status, 0);
+  const json = run(['check', '--json'], { MOCK_MISSING: '1' });
+  assert.equal(json.status, 1, json.stderr);
+  const [result] = JSON.parse(json.stdout);
+  assert.equal(result.verdict, 'DRIFTED');
+  assert.equal(result.signals[0].kind, 'release-deleted');
+  assert.match(result.reasons[0], /^v1\.2\.3: release deleted since snapshot/);
+  // The 404 is cached for other lookups, but never for a snapshotted release.
+  const human = run(['check'], { MOCK_MISSING: '1' });
+  assert.equal(human.status, 1, human.stderr);
+  assert.match(human.stdout, /release deleted since snapshot/);
+  assert.doesNotMatch(human.stdout, /All clear/);
+  // Without a snapshot entry a missing release is still just "not checked".
+  const other = join(home, 'other.yml');
+  await writeFile(other, 'tool: acme/tool@v9.9.9\n');
+  const unknown = spawnSync(process.execPath, ['--import', mock, cli, 'check', '--json', '--map', other], { env: { ...env, MOCK_MISSING: '1' }, encoding: 'utf8' });
+  assert.equal(unknown.status, 0, unknown.stderr);
+  assert.equal(JSON.parse(unknown.stdout)[0].verdict, 'UNKNOWN');
+});

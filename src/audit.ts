@@ -30,6 +30,8 @@ export interface Policy {
   /** Late uploads newer than this count as drift; older ones are notes. */
   recentMs?: number;
   now?: number;
+  /** Releases in the snapshot, as owner/repo@tag. Their 404s are never taken from the cache. */
+  snapshotted?: Set<string>;
 }
 
 export const DEFAULT_RECENT_MS = 30 * 24 * 60 * 60_000;
@@ -175,7 +177,7 @@ async function auditOne(tool: InstalledTool, client: GitHubClient, graceMinutes:
     try {
       const candidates = tagCandidates(tool);
       for (const [index, tag] of candidates.entries()) {
-        const release = await client.release(tool.source, tag);
+        const release = await client.release(tool.source, tag, !!policy.snapshotted?.has(`${tool.source.owner}/${tool.source.repo}@${tag}`));
         if (!release) continue;
         const result = assess(tool, release, graceMinutes, policy);
         if (index > 0) result.checked.push(`release tag ${tag} found after trying ${candidates.slice(0, index).join(', ')}`);

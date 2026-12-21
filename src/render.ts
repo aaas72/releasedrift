@@ -14,9 +14,9 @@ type Paint = (text: string, ...names: (keyof typeof codes)[]) => string;
 const painter = (style: Style): Paint => (text, ...names) =>
   style.color && text ? names.reduce((value, name) => `\u001b[${codes[name][0]}m${value}\u001b[${codes[name][1]}m`, text) : text;
 
-const order: Verdict[] = ['MISMATCH', 'DRIFTED', 'UNPROTECTED', 'OK', 'UNKNOWN'];
-const tone: Record<Verdict, (keyof typeof codes)[]> = { MISMATCH: ['red', 'bold'], DRIFTED: ['red', 'bold'], UNPROTECTED: ['yellow'], OK: ['green'], UNKNOWN: ['dim'] };
-const icons: Record<Verdict, [string, string]> = { MISMATCH: ['✖', 'X'], DRIFTED: ['✖', 'X'], UNPROTECTED: ['▲', '!'], OK: ['✔', '+'], UNKNOWN: ['?', '?'] };
+const order: Verdict[] = ['MISMATCH', 'DRIFTED', 'CHANGED', 'UNPROTECTED', 'OK', 'UNKNOWN'];
+const tone: Record<Verdict, (keyof typeof codes)[]> = { MISMATCH: ['red', 'bold'], DRIFTED: ['red', 'bold'], CHANGED: ['yellow', 'bold'], UNPROTECTED: ['yellow'], OK: ['green'], UNKNOWN: ['dim'] };
+const icons: Record<Verdict, [string, string]> = { MISMATCH: ['✖', 'X'], DRIFTED: ['✖', 'X'], CHANGED: ['▲', '!'], UNPROTECTED: ['▲', '!'], OK: ['✔', '+'], UNKNOWN: ['?', '?'] };
 
 function fit(text: string, width: number): string {
   return text.length > width ? text.slice(0, Math.max(0, width - 1)) + '…' : text;
@@ -52,8 +52,28 @@ export function detail(result: Result): string {
     const assets = byKind(scoop ? 'scoop-mismatch' : 'homebrew-mismatch').map(signal => signal.asset).filter(Boolean);
     return `${scoop ? 'Scoop' : 'Homebrew'} pin differs from GitHub digest for ${assets.join(', ') || 'an asset'}`;
   }
+  if (result.verdict === 'CHANGED') {
+    const demoted = result.signals.filter(signal => signal.scope);
+    const source = demoted.some(signal => signal.scope === 'built-from-source');
+    return `${summary(demoted).join('; ') || 'release changed'} · ${source ? 'built from source, not from these files' : 'other platforms only'}`;
+  }
   if (result.verdict === 'DRIFTED') {
+    const parts = summary(counted);
+    return `${parts.join('; ') || result.reasons[0] || 'drift detected'}${result.confidence ? ` · ${result.confidence} confidence` : ''}`;
+  }
+  if (result.verdict === 'UNPROTECTED') return `mutable release${suffix}`;
+  if (result.verdict === 'OK') return `immutable release${suffix}`;
+  if (unmapped(result)) return 'not mapped to a GitHub repository';
+  const reason = result.reasons[0] ?? 'not checked';
+  return /^GitHub/.test(reason) ? reason : reason.charAt(0).toLowerCase() + reason.slice(1);
+}
+
+/** Short phrases for snapshot changes, deletions and late uploads. */
+function summary(signals: Signal[]): string[] {
+    const byKind = (kind: Signal['kind']) => signals.filter(signal => signal.kind === kind);
     const parts: string[] = [];
+    const deleted = byKind('release-deleted');
+    if (deleted.length) parts.push(`release deleted since snapshot`);
     const snapshot = byKind('snapshot-change');
     if (snapshot.length) {
       const kinds = new Map<string, number>();
@@ -68,13 +88,7 @@ export function detail(result: Result): string {
       const when = dates.length ? ` on ${day(dates[0])}${day(dates[dates.length - 1]) !== day(dates[0]) ? ` to ${day(dates[dates.length - 1])}` : ''}` : '';
       parts.push(`${plural(late.length, 'asset')} uploaded late${when}`);
     }
-    return `${parts.join('; ') || result.reasons[0] || 'drift detected'}${result.confidence ? ` · ${result.confidence} confidence` : ''}`;
-  }
-  if (result.verdict === 'UNPROTECTED') return `mutable release${suffix}`;
-  if (result.verdict === 'OK') return `immutable release${suffix}`;
-  if (unmapped(result)) return 'not mapped to a GitHub repository';
-  const reason = result.reasons[0] ?? 'not checked';
-  return /^GitHub/.test(reason) ? reason : reason.charAt(0).toLowerCase() + reason.slice(1);
+    return parts;
 }
 
 export interface Context { version?: string; snapshot?: string | null }
@@ -122,21 +136,23 @@ export function table(results: Result[], style: Style, all = false, context: Con
 
   const unmappedTools = results.filter(unmapped);
   const notChecked = results.filter(result => result.verdict === 'UNKNOWN' && !unmapped(result));
+  const changed = results.filter(result => result.verdict === 'CHANGED');
   const open = results.filter(result => result.verdict === 'UNPROTECTED');
   const okay = results.filter(result => result.verdict === 'OK');
   if (all) {
     // Every tool on its own line, most important first.
-    const rest = [...open, ...okay, ...notChecked, ...unmappedTools];
+    const rest = [...changed, ...open, ...okay, ...notChecked, ...unmappedTools];
     const nameWidth = Math.min(24, Math.max(0, ...rest.map(result => result.tool.name.length)));
     const versionWidth = Math.min(12, Math.max(0, ...rest.map(result => result.tool.version.length)));
     for (const result of rest) {
       const lead = `${icon(result.verdict)} ${fit(result.tool.name, nameWidth).padEnd(nameWidth)}  ${fit(result.tool.version, versionWidth).padEnd(versionWidth)}  `;
-      const colour = result.verdict === 'UNPROTECTED' ? 'yellow' : result.verdict === 'OK' ? 'green' : 'dim';
+      const colour = result.verdict === 'UNPROTECTED' || result.verdict === 'CHANGED' ? 'yellow' : result.verdict === 'OK' ? 'green' : 'dim';
       lines.push(paint(lead.slice(0, 1), colour) + lead.slice(1) + paint(fit(detail(result), Math.max(12, width - lead.length - 1)), 'dim'));
     }
     if (rest.length) lines.push('');
   } else {
     const groups: [string, string, Result[], keyof typeof codes][] = [
+      [icon('CHANGED'), 'changed, not yours', changed, 'yellow'],
       [icon('UNPROTECTED'), 'mutable', open, 'yellow'],
       [icon('OK'), 'immutable', okay, 'green'],
       [icon('UNKNOWN'), 'not checked', notChecked, 'dim'],
@@ -170,6 +186,10 @@ export function table(results: Result[], style: Style, all = false, context: Con
     const aside = ' Often benign; review before acting.';
     lines.push(paint(verdict, 'red', 'bold') + (verdict.length + aside.length < width ? paint(aside, 'dim') : ''));
     next(`releasedrift --explain ${flagged[0].tool.name}`, 'see each changed asset');
+  } else if (changed.length) {
+    const verdict = `${icon('CHANGED')} ${changed.length === 1 ? '1 release' : `${changed.length} releases`} changed, but not the files you installed.`;
+    lines.push(paint(fit(verdict, width - 1), 'yellow', 'bold'));
+    next(`releasedrift --explain ${changed[0].tool.name}`, 'see what changed');
   } else if (results.some(result => result.error)) {
     lines.push(paint(`${icon('UNKNOWN')} Some releases could not be checked; the run is incomplete.`, 'yellow', 'bold'));
     next('releasedrift --all', 'see which ones and why');

@@ -17,7 +17,7 @@ export function parseGoBuildInfo(name: string, stdout: string): InstalledTool | 
   if (!path || !version) return undefined;
   const match = /^github\.com\/([^/]+)\/([^/]+)/.exec(path);
   return { name, version, source: match ? { owner: match[1], repo: match[2] } : undefined,
-    evidence: { discoverer: 'go', detail: `Go module ${path}; build info read with go version -m` } };
+    evidence: { discoverer: 'go', install: 'source', detail: `Go module ${path}; build info read with go version -m` } };
 }
 
 export const goBinaries: Discoverer = {

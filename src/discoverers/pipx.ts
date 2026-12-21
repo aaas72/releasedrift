@@ -25,7 +25,7 @@ export function parsePipx(input: unknown): InstalledTool[] {
     const source = tag === version || tag === 'v' + version
       ? (git ? githubSource(git[1]) : githubDownloadSource(url)) : undefined;
     found.push({ name, version, source, evidence: {
-      discoverer: 'pipx', detail: source ? 'pipx install URL with matching version tag' : 'No matching GitHub release in pipx metadata',
+      discoverer: 'pipx', install: git ? 'source' : 'binary', detail: source ? 'pipx install URL with matching version tag' : 'No matching GitHub release in pipx metadata',
       releaseTag: source ? tag : undefined
     } });
   }

@@ -14,7 +14,7 @@ export function parseHomebrew(input: unknown): InstalledTool[] {
       const version = String(install.version);
       const current = version === String(formula.versions?.stable);
       found.push({ name: formula.name, version, source: typeof url === 'string' ? githubDownloadSource(url) : undefined, evidence: {
-        discoverer: 'homebrew', detail: current ? 'formula stable source URL' : 'formula current source URL; installed version differs',
+        discoverer: 'homebrew', install: 'source', detail: current ? 'formula stable source URL' : 'formula current source URL; installed version differs',
         assetUrl: current && typeof url === 'string' && releaseAssetUrl(url) ? url : undefined,
         releaseTag: current && typeof url === 'string' ? releaseTagFromUrl(url) : undefined,
         tagTemplate: !current && typeof url === 'string' ? tagTemplate(url, String(formula.versions?.stable ?? '')) : undefined,
@@ -29,7 +29,7 @@ export function parseHomebrew(input: unknown): InstalledTool[] {
       if (!version) continue;
       const current = String(version) === String(cask.version);
       found.push({ name: cask.token, version: String(version), source: typeof url === 'string' ? githubDownloadSource(url) : undefined, evidence: {
-        discoverer: 'homebrew', detail: current ? 'cask download URL' : 'cask current download URL; installed version differs',
+        discoverer: 'homebrew', install: 'binary', detail: current ? 'cask download URL' : 'cask current download URL; installed version differs',
         assetUrl: current && typeof url === 'string' && releaseAssetUrl(url) ? url : undefined,
         releaseTag: current && typeof url === 'string' ? releaseTagFromUrl(url) : undefined,
         tagTemplate: !current && typeof url === 'string' ? tagTemplate(url, String(cask.version ?? '').split(',')[0]) : undefined,

@@ -5,29 +5,30 @@ A GitHub release asset can be replaced after it is published, with the same tag 
 ![releasedrift checking five manually mapped releases, saving a snapshot, then explaining one result](https://raw.githubusercontent.com/janheinvanasseldonk/releasedrift/main/demo.gif)
 
 ```sh
-npx releasedrift@0.1.8
+npx releasedrift@0.1.9
 ```
 
-The first run finds tools installed with Homebrew, Go, Cargo, pipx and Scoop, checks their GitHub releases, and offers to save the result as a snapshot. After that, `releasedrift check` exits 1 when an asset has changed since the snapshot. Run it on a schedule: from cron or launchd on a machine, or [in CI](#use-in-ci).
+The first run finds tools installed with Homebrew, Go, Cargo, pipx and Scoop, checks their GitHub releases, and offers to save the result as a snapshot. After that, `releasedrift check` exits 1 when a release file you installed has changed, or the release was deleted, since the snapshot. Run it on a schedule: from cron or launchd on a machine, or [in CI](#use-in-ci).
 
 ## Verdicts
 
 | Verdict | Meaning |
 | --- | --- |
-| `DRIFTED` | An asset changed since your local snapshot, or was uploaded or updated more than 10 minutes after publication within the last 30 days. Each signal and the overall verdict carry a confidence level. |
+| `DRIFTED` | An asset changed since your local snapshot, a release in your snapshot was deleted, or an asset was uploaded or updated more than 10 minutes after publication within the last 30 days. Only changes to files you could have installed count; see [What counts as yours](#what-counts-as-yours). Each signal and the overall verdict carry a confidence level. |
 | `MISMATCH` | A Homebrew SHA-256 for the same `releases/download` asset URL differs from GitHub's current asset digest. Source archives are never used for this comparison. |
+| `CHANGED` | Release files changed, but not ones you installed: the tool was built from source, or only files for another OS or CPU changed. It is a warning and does not change the exit code; `--strict` counts it as `DRIFTED`. |
 | `UNPROTECTED` | GitHub reports that the release is mutable. No release attestation was verified by this tool. |
 | `OK` | GitHub reports that the release is immutable and the available timestamps show no recent drift. This does not verify its attestation or the bytes installed on your machine. |
 | `UNKNOWN` | The GitHub repository, release, or required metadata could not be checked. The reason is printed. |
 
-The default 10 minute window is configurable with `--grace 30m`. Use `--explain TOOL` for a detailed account of one tool's source, signals, checked fields, and gaps. Use `--json` for machine-readable results. Exit code 0 means no drift or mismatch was detected among the results, 1 means `DRIFTED` or `MISMATCH`, and 2 means an operational error or incomplete API check. `UNKNOWN` entries caused by an unmapped tool or absent release do not by themselves change the exit code.
+The default 10 minute window is configurable with `--grace 30m`. Use `--explain TOOL` for a detailed account of one tool's source, signals, checked fields, and gaps. Use `--json` for machine-readable results. Exit code 0 means no drift or mismatch was detected among the results, 1 means `DRIFTED` or `MISMATCH`, and 2 means an operational error or incomplete API check. `CHANGED` entries, and `UNKNOWN` entries caused by an unmapped tool or a release that is not in your snapshot, do not by themselves change the exit code.
 
 ## Use it on a machine
 
 ```sh
-npx releasedrift@0.1.8 snapshot        # save a baseline
-npx releasedrift@0.1.8 check           # compare with it; exit 1 on drift
-npx releasedrift@0.1.8 --explain fd    # evidence for one tool
+npx releasedrift@0.1.9 snapshot        # save a baseline
+npx releasedrift@0.1.9 check           # compare with it; exit 1 on drift
+npx releasedrift@0.1.9 --explain fd    # evidence for one tool
 ```
 
 `watch --interval 1h` repeats the check and stops at the first drift. Release binaries you install by hand can be added to `./releasedrift.yml` as `name: owner/repo@tag`.
@@ -43,7 +44,7 @@ ripgrep: BurntSushi/ripgrep@15.1.0
 ```
 
 ```sh
-npx releasedrift@0.1.8 snapshot --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
+npx releasedrift@0.1.9 snapshot --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
 git add .github/releasedrift
 ```
 
@@ -67,7 +68,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: >
-          npx --yes releasedrift@0.1.8 check
+          npx --yes releasedrift@0.1.9 check
           --map-only --map .github/releasedrift/map.yml
           --ledger .github/releasedrift/ledger.json
 ```
@@ -79,7 +80,7 @@ This repository runs the same check in its own [workflow](.github/workflows/drif
 Maintainers sometimes fix a broken binary under the same tag. After checking the change with `--explain TOOL`, accept the new state for that tool only:
 
 ```sh
-npx releasedrift@0.1.8 snapshot --only TOOL --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
+npx releasedrift@0.1.9 snapshot --only TOOL --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
 git commit -am "Accept re-uploaded TOOL assets"
 ```
 
@@ -87,7 +88,7 @@ Every other release keeps its old baseline. Because the ledger is committed, the
 
 ### JSON output
 
-`--json` prints an array with one object per tool. These fields are stable: `tool.name`, `tool.version`, `tool.source` (`owner`, `repo`), `tag`, `verdict`, `confidence`, `reasons`, `checked`, `unchecked` and `signals`. Each signal has `kind`, `asset`, `detail` and `confidence`. A `snapshot-change` signal also has `change`:
+`--json` prints an array with one object per tool. These fields are stable: `tool.name`, `tool.version`, `tool.source` (`owner`, `repo`), `tag`, `verdict`, `confidence`, `reasons`, `checked`, `unchecked` and `signals`. `tool.evidence.install` is `binary` or `source` (see [What counts as yours](#what-counts-as-yours)). Each signal has `kind`, `asset`, `detail` and `confidence`; `kind` is one of `snapshot-change`, `release-deleted`, `late-update`, `homebrew-mismatch`, `scoop-mismatch` or `different-uploader`. A signal that does not count towards the verdict has `informational: true`, and `scope` says why when it is about files you did not install: `built-from-source` or `other-platform`. A `snapshot-change` signal also has `change`:
 
 ```json
 {
@@ -108,7 +109,7 @@ Every other release keeps its old baseline. Because the ledger is committed, the
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          npx --yes releasedrift@0.1.8 check --json --map-only --map .github/releasedrift/map.yml \
+          npx --yes releasedrift@0.1.9 check --json --map-only --map .github/releasedrift/map.yml \
             --ledger .github/releasedrift/ledger.json > drift.json || true
           jq -r '.[] | select(.verdict == "DRIFTED" or .verdict == "MISMATCH") | "- \(.tool.name) \(.tool.version): \(.reasons[0])"' drift.json > body.md
           gh issue create --title "Release drift detected" --body-file body.md
@@ -119,7 +120,7 @@ The job needs `issues: write` permission for that step.
 ## Trusting releasedrift itself
 
 - Pin a version, as in the examples above. `npx releasedrift` without a version can run an older copy cached on your machine, or a newer release you have not reviewed.
-- Every GitHub release of `releasedrift` is [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases); check one with `gh release verify v0.1.8 -R janheinvanasseldonk/releasedrift`.
+- Every GitHub release of `releasedrift` is [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases); check one with `gh release verify v0.1.9 -R janheinvanasseldonk/releasedrift`.
 - Since 0.1.1 the npm package is published from GitHub Actions with [trusted publishing](https://docs.npmjs.com/trusted-publishers) and signed provenance that links it to the release commit. After installing, `npm audit signatures` checks it.
 - It has no runtime dependencies, never runs the tools it checks, and only talks to `api.github.com`.
 
@@ -147,6 +148,15 @@ GitHub's API cannot distinguish an asset that was added after publication from o
 
 Release metadata is a signal, not a complete history. A replaced asset can retain its URL. GitHub's current digest describes its current bytes, not its original bytes. Different release authors and asset uploaders are common in automated publishing, so inspect that signal before treating it as malicious. An `OK` verdict does not mean safe.
 
+### What counts as yours
+
+A changed release file only matters if it is what you installed, so each tool is labelled by how it got onto the machine:
+
+- **Binary from the release:** Homebrew casks, Scoop, pipx installs from a release file, and tools in a manual map. Changes fail the check, but only for files that could be for this machine. A file whose name says it is for another OS or CPU, such as `tool_windows_amd64.exe` on a Mac, is shown as `CHANGED` instead. Files whose name does not say, such as checksums or source archives, always count.
+- **Built from source:** `go install` (from the Go module proxy), `cargo install` (from crates.io or git), Homebrew formulae (built from source or installed as a bottle from ghcr.io) and pipx installs from git. The GitHub release files were not what got installed, so changes to them are shown as `CHANGED`. Homebrew's own pins are still compared and can still give `MISMATCH`.
+
+A release in your snapshot that is now gone (GitHub returns 404 for its tag) is `DRIFTED` for every kind of install. `--strict` turns every `CHANGED` back into `DRIFTED`. The platform match only looks at file names, so it can be wrong for unusual naming; `--explain` shows which files were set aside and why.
+
 ### Output
 
 The default output starts with a header (version, tools, releases checked and snapshot date). Each `DRIFTED` or `MISMATCH` release gets its own entry with a one-line reason. Unprotected, immutable, unchecked and unmapped tools are listed on one line each, and the output ends with a verdict and the next command to run. `--all` gives every tool its own line with its reason. Lines fit the terminal width. In a terminal it is coloured and shows progress on stderr while it scans. Colour is turned off when output is piped, when `NO_COLOR` is set, and in `--json`; `FORCE_COLOR=1` turns it on. `--explain TOOL` lists every signal, note, check and gap for one tool.
@@ -165,7 +175,7 @@ ovhcloud-cli: ovh/ovhcloud-cli@v0.15.0
 mytool: owner/repo@1.2.3
 ```
 
-The map uses the simple `name: owner/repo@version` format shown above. The version in a manual map is the exact GitHub tag. For automatically discovered tools, `releasedrift` tries up to four tags in order and uses the first release it finds: the tag in a Homebrew release or archive URL when the installed version matches the current definition; the same URL pattern with the installed version (for example `openssl-3.6.1` or `release-2.1.12-stable`); the version with a `v` prefix; and the version without one. Homebrew revision suffixes such as `_1` are dropped. Each try is one `GET /repos/{owner}/{repo}/releases/tags/{tag}` request, and `--explain` shows which tags were tried. Tags that return 404 are remembered in the cache for six hours. If the project uses another tag convention, set the exact tag in the manual map. Full YAML features are not supported.
+The map uses the simple `name: owner/repo@version` format shown above. The version in a manual map is the exact GitHub tag. For automatically discovered tools, `releasedrift` tries up to four tags in order and uses the first release it finds: the tag in a Homebrew release or archive URL when the installed version matches the current definition; the same URL pattern with the installed version (for example `openssl-3.6.1` or `release-2.1.12-stable`); the version with a `v` prefix; and the version without one. Homebrew revision suffixes such as `_1` are dropped. Each try is one `GET /repos/{owner}/{repo}/releases/tags/{tag}` request, and `--explain` shows which tags were tried. Tags that return 404 are remembered in the cache for six hours, except tags in your snapshot, which are always asked again so a deleted release is noticed. If the project uses another tag convention, set the exact tag in the manual map. Full YAML features are not supported.
 
 ### Snapshots and cache
 
@@ -204,7 +214,7 @@ releasedrift  0.1.6  ·  104 tools  ·  54 releases  ·  no snapshot yet
 Next  releasedrift --explain jpeg-turbo   see each changed asset
 ```
 
-The one `DRIFTED` result was `jpeg-turbo` 3.2.1: four `.deb.sig` signature files were uploaded by the release author on 2 December 2026, five weeks after the release was published. That fits a maintainer adding signatures later and may be benign. With `--strict`, six more releases are `DRIFTED`, and the default run shows them as notes instead:
+The one `DRIFTED` result was `jpeg-turbo` 3.2.1: four `.deb.sig` signature files were uploaded by the release author on 2 December 2026, five weeks after the release was published. That fits a maintainer adding signatures later and may be benign. Since 0.1.9, `jpeg-turbo` is shown as `CHANGED` rather than `DRIFTED`, because a Homebrew formula is built from source or installed as a bottle, not downloaded from those release files. With `--strict`, six more releases are `DRIFTED`, and the default run shows them as notes instead:
 
 ```text
 TOOL        VERSION  SOURCE            STRICT CONFIDENCE  FIRST LATE UPLOAD

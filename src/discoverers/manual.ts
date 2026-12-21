@@ -17,7 +17,7 @@ export function parseMap(content: string, path: string): InstalledTool[] {
     if (!line || line.startsWith('#')) continue;
     const match = /^([\w.-]+)\s*:\s*([\w.-]+)\/([\w.-]+)@([^\s#]+)(?:\s+#.*)?$/.exec(line);
     if (!match) throw new Error(`${file}:${index + 1}: expected name: owner/repo@version`);
-    found.push({ name: match[1], version: match[4], source: { owner: match[2], repo: match[3] }, evidence: { discoverer: 'manual', detail: `${file}:${index + 1}` } });
+    found.push({ name: match[1], version: match[4], source: { owner: match[2], repo: match[3] }, evidence: { discoverer: 'manual', install: 'binary', detail: `${file}:${index + 1}` } });
   }
   return found;
 }

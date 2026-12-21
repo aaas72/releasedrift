@@ -47,10 +47,10 @@ export class GitHubClient {
     return this.cache;
   }
 
-  private async get(path: string): Promise<Release | undefined> {
+  private async get(path: string, fresh: boolean): Promise<Release | undefined> {
     const cache = await this.loadCache();
     const missedAt = Date.parse(cache.misses?.[path] ?? '');
-    if (Number.isFinite(missedAt) && Date.now() - missedAt < MISS_TTL_MS) return undefined;
+    if (!fresh && Number.isFinite(missedAt) && Date.now() - missedAt < MISS_TTL_MS) return undefined;
     const prior = cache.entries[path];
     const attempt = () => this.request(`https://api.github.com${path}`, {
       headers: {
@@ -104,9 +104,10 @@ export class GitHubClient {
     return release;
   }
 
-  release(source: Source, tag: string): Promise<Release | undefined> {
+  /** fresh skips the remembered 404s, for releases a snapshot says existed. */
+  release(source: Source, tag: string, fresh = false): Promise<Release | undefined> {
     const path = `/repos/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}/releases/tags/${encodeURIComponent(tag)}`;
-    if (!this.requests.has(path)) this.requests.set(path, this.get(path));
+    if (!this.requests.has(path)) this.requests.set(path, this.get(path, fresh));
     return this.requests.get(path)!;
   }
 

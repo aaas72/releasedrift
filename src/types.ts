@@ -7,6 +7,8 @@ export interface Evidence {
   releaseTag?: string;
   /** Tag pattern from the package manager's current URL, with {version} in place of the version. */
   tagTemplate?: string;
+  /** binary: a file from the GitHub release was installed. source: built from source or another registry. */
+  install?: 'binary' | 'source';
 }
 export interface InstalledTool {
   name: string;
@@ -34,10 +36,10 @@ export interface Release {
   author?: { login?: string } | null;
   assets?: Asset[];
 }
-export type Verdict = 'DRIFTED' | 'MISMATCH' | 'UNPROTECTED' | 'OK' | 'UNKNOWN';
+export type Verdict = 'DRIFTED' | 'MISMATCH' | 'CHANGED' | 'UNPROTECTED' | 'OK' | 'UNKNOWN';
 export type Confidence = 'high' | 'medium' | 'low';
 export interface Signal {
-  kind: 'late-update' | 'different-uploader' | 'homebrew-mismatch' | 'scoop-mismatch' | 'snapshot-change';
+  kind: 'late-update' | 'different-uploader' | 'homebrew-mismatch' | 'scoop-mismatch' | 'snapshot-change' | 'release-deleted';
   asset?: string;
   detail: string;
   confidence: Confidence;
@@ -45,6 +47,8 @@ export interface Signal {
   informational?: boolean;
   /** For snapshot-change signals: what the asset looked like in the snapshot and now. */
   change?: AssetChange;
+  /** Why a change does not fail the check: the install was built from source, or the asset is for another platform. */
+  scope?: 'built-from-source' | 'other-platform';
 }
 export interface AssetState { id?: number | null; digest?: string | null; created_at?: string | null; updated_at?: string | null }
 export interface AssetChange {

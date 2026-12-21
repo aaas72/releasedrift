@@ -31,7 +31,7 @@ export async function parseCargo(input: unknown, home: string): Promise<Installe
     if (!match) continue;
     const [, name, version, origin] = match;
     const source = origin.startsWith('git+') ? githubSource(origin.slice(4).split('#')[0]) : await cachedSource(name, version, home);
-    found.push({ name, version, source, evidence: { discoverer: 'cargo', detail: source ? `Cargo install ${origin}` : `Cargo install ${origin}; GitHub repository not found in local metadata` } });
+    found.push({ name, version, source, evidence: { discoverer: 'cargo', install: 'source', detail: source ? `Cargo install ${origin}` : `Cargo install ${origin}; GitHub repository not found in local metadata` } });
   }
   return found;
 }
