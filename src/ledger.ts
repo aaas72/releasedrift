@@ -9,13 +9,25 @@ export interface LedgerRelease { captured_at: string; assets: LedgerAsset[] }
 export interface Ledger { version: 1; releases: Record<string, LedgerRelease> }
 
 export const defaultLedgerPath = () => join(process.env.RELEASEDRIFT_HOME || join(homedir(), '.releasedrift'), 'ledger.json');
-export const releaseKey = (result: Result) => `${result.tool.source!.owner}/${result.tool.source!.repo}@${result.tag}`;
+/** owner/repo@tag. GitHub names are case-insensitive, so owner and repo are lowercased. */
+export const ledgerKey = (owner: string, repo: string, tag: string) => `${owner}/${repo}`.toLowerCase() + `@${tag}`;
+export const releaseKey = (result: Result) => ledgerKey(result.tool.source!.owner, result.tool.source!.repo, result.tag!);
+
+/** Older ledgers kept the case from wherever the name came from. */
+function normalize(ledger: Ledger): Ledger {
+  const releases: Ledger['releases'] = {};
+  for (const [key, release] of Object.entries(ledger.releases)) {
+    const at = key.indexOf('@');
+    releases[at < 0 ? key : key.slice(0, at).toLowerCase() + key.slice(at)] = release;
+  }
+  return { ...ledger, releases };
+}
 
 export async function readLedger(path = defaultLedgerPath()): Promise<Ledger | undefined> {
   try {
     const data = JSON.parse(await readFile(path, 'utf8'));
     if (data.version !== 1 || typeof data.releases !== 'object' || !data.releases) throw new Error('Unsupported ledger format');
-    return data;
+    return normalize(data);
   } catch (error: any) {
     if (error?.code === 'ENOENT') return undefined;
     throw new Error(`Could not read ledger ${path}: ${error.message}`);
@@ -85,7 +97,7 @@ export function compareLedger(results: Result[], ledger?: Ledger, strict = false
     if (!ledger) return { ...result, unchecked: [...result.unchecked, 'no local snapshot; run releasedrift snapshot to establish a baseline'] };
     if (result.error || !result.tool.source) return result;
     const source = result.tool.source;
-    const key = (tag: string) => `${source.owner}/${source.repo}@${tag}`;
+    const key = (tag: string) => ledgerKey(source.owner, source.repo, tag);
     // Tags in the snapshot are asked first, so if one is here but did not
     // answer, that release is gone, even if another spelling of the tag did.
     const saved = tagCandidates(result.tool).find(tag => ledger.releases[key(tag)]);

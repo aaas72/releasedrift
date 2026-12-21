@@ -307,3 +307,27 @@ test('snapshotted tags are asked first', async () => {
   assert.deepEqual(asked, ['1.0']);
   assert.equal(result.tag, '1.0');
 });
+
+test('a renamed repository says where it moved instead of a network error', async () => {
+  const fetch = async url => String(url).includes('/repositories/42')
+    ? new Response(JSON.stringify({ full_name: 'newowner/tool' }), { status: 200 })
+    : new Response(null, { status: 301, headers: { location: 'https://api.github.com/repositories/42/releases/tags/v1.0' } });
+  const tool = { name: 'tool', version: 'v1.0', source: { owner: 'old', repo: 'tool' }, evidence: { discoverer: 'manual', detail: 'x' } };
+  const [result] = await audit([tool], new GitHubClient(fetch, 'token'));
+  assert.equal(result.error, true);
+  assert.equal(result.reasons[0], 'GitHub repository old/tool moved to newowner/tool. Update the map or reinstall the tool from the new name.');
+});
+
+test('snapshot keys ignore upper and lower case in owner and repo', async () => {
+  const { compareLedger } = await import('../dist/ledger.js');
+  const dir = await mkdtemp(join(tmpdir(), 'releasedrift-case-'));
+  const file = join(dir, 'ledger.json');
+  const asset = { name: 'a.zip', id: 1, digest: 'sha256:' + '1'.repeat(64) };
+  await writeFile(file, JSON.stringify({ version: 1, releases: { 'Acme/Tool@v1.0': { captured_at: '2026-10-02T00:00:00Z', assets: [asset] } } }));
+  const { readLedger } = await import('../dist/ledger.js');
+  const ledger = await readLedger(file);
+  assert.ok(ledger.releases['acme/tool@v1.0']);
+  const tool = { name: 'tool', version: 'v1.0', source: { owner: 'acme', repo: 'tool' }, evidence: { discoverer: 'manual', detail: 'x' } };
+  const [result] = compareLedger([{ tool, tag: 'v1.0', verdict: 'OK', reasons: [], checked: [], unchecked: [], signals: [], release: { tag_name: 'v1.0', assets: [{ ...asset, id: 2 }] } }], ledger);
+  assert.equal(result.verdict, 'DRIFTED');
+});

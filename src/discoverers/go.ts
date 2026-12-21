@@ -34,7 +34,11 @@ export const goBinaries: Discoverer = {
         const tool = parseGoBuildInfo(name, stdout);
         if (tool) results.push(tool);
       } catch (error: any) {
-        if (error?.code === 'ENOENT') break;
+        if (error?.code === 'ENOENT') {
+          // Without go, build info cannot be read; say so rather than skip quietly.
+          process.stderr.write(`Discovery: go is not installed, so ${names.length} file${names.length === 1 ? '' : 's'} in ${dir} could not be checked.\n`.replace(dir, dir.replace(homedir(), '~')));
+          break;
+        }
       }
     }
     return results;

@@ -176,7 +176,7 @@ async function auditOne(tool: InstalledTool, client: GitHubClient, graceMinutes:
     if (!tool.source) return { tool, verdict: 'UNKNOWN', reasons: [tool.evidence.detail.startsWith('Discovery failed:') ? tool.evidence.detail : 'GitHub repository could not be determined locally'], checked: [], unchecked: ['release metadata'], signals: [], error: tool.evidence.detail.startsWith('Discovery failed:') };
     try {
       const source = tool.source;
-      const known = (tag: string) => !!policy.snapshotted?.has(`${source.owner}/${source.repo}@${tag}`);
+      const known = (tag: string) => !!policy.snapshotted?.has(`${source.owner}/${source.repo}`.toLowerCase() + `@${tag}`);
       // A tag in the snapshot is asked first, so a release republished under
       // another spelling of the tag cannot take its place unnoticed.
       const all = tagCandidates(tool);

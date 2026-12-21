@@ -25,6 +25,8 @@ export async function authToken(): Promise<string> {
 }
 
 export class GitHubError extends Error {
+  /** For rate limits: when GitHub says requests work again (ms since epoch). */
+  resetAt?: number;
   constructor(message: string, readonly status: number) { super(message); }
 }
 
@@ -32,6 +34,8 @@ export class GitHubClient {
   private requests = new Map<string, Promise<Release | undefined>>();
   private cache?: Promise<CacheFile>;
   private dirty = false;
+  /** Set when a request hit the rate limit, so watch can wait until then. */
+  rateLimitedUntil?: number;
 
   constructor(private readonly request: Fetch = fetch, private readonly token = '', private readonly cachePath = '') {}
 
@@ -60,7 +64,8 @@ export class GitHubClient {
         ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
         ...(prior?.etag ? { 'If-None-Match': prior.etag } : {})
       },
-      redirect: 'error',
+      // Redirects are not followed; a moved repository is reported instead.
+      redirect: 'manual',
       signal: AbortSignal.timeout(8000)
     });
     // One retry for a dropped connection or a timeout.
@@ -68,6 +73,7 @@ export class GitHubClient {
       const reason = error?.name === 'TimeoutError' ? 'timed out after 8 s' : error?.cause?.code ?? error?.message ?? String(error);
       throw new GitHubError(`Network error reaching api.github.com: ${reason}`, 0);
     });
+    if (response.status >= 300 && response.status < 400 && response.status !== 304) throw new GitHubError(await this.moved(path, response.headers.get('location')), response.status);
     if (response.status === 304) {
       if (!prior) throw new GitHubError('GitHub returned 304 without a cached release', 304);
       return prior.release;
@@ -87,7 +93,10 @@ export class GitHubClient {
         const when = Number.isFinite(resetMs) && resetMs <= 8.64e15 ? ` Reset after ${new Date(resetMs).toISOString()}.` : '';
         const wait = retry ? ` Retry after ${retry} seconds.` : '';
         const auth = this.token ? '' : ' Set GITHUB_TOKEN or sign in with gh; unauthenticated requests are limited to 60/hour.';
-        throw new GitHubError(`GitHub API rate limit reached.${when}${wait}${auth}`, response.status);
+        const error = new GitHubError(`GitHub API rate limit reached.${when}${wait}${auth}`, response.status);
+        error.resetAt = retry && /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Number.isFinite(resetMs) ? resetMs : undefined;
+        this.rateLimitedUntil = error.resetAt ?? Date.now() + 60 * 60_000;
+        throw error;
       }
       throw new GitHubError(`GitHub API returned ${response.status} for ${path}`, response.status);
     }
@@ -102,6 +111,27 @@ export class GitHubClient {
     }
     if (cache.misses?.[path]) { delete cache.misses[path]; this.dirty = true; }
     return release;
+  }
+
+  /**
+   * GitHub answers a renamed or transferred repository with a redirect to
+   * /repositories/ID/... Look up that ID once to say where it went.
+   */
+  private async moved(path: string, location: string | null): Promise<string> {
+    const [, owner, repo] = /^\/repos\/([^/]+)\/([^/]+)\//.exec(path) ?? [];
+    const old = `${decodeURIComponent(owner ?? '')}/${decodeURIComponent(repo ?? '')}`;
+    const id = /^https:\/\/api\.github\.com\/repositories\/(\d+)\//.exec(location ?? '')?.[1];
+    if (id) {
+      try {
+        const response = await this.request(`https://api.github.com/repositories/${id}`, {
+          headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10', 'User-Agent': 'releasedrift', ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}) },
+          redirect: 'manual', signal: AbortSignal.timeout(8000)
+        });
+        const name = response.ok ? (await response.json() as { full_name?: string }).full_name : undefined;
+        if (name) return `GitHub repository ${old} moved to ${name}. Update the map or reinstall the tool from the new name.`;
+      } catch { /* Fall through to the general message. */ }
+    }
+    return `GitHub repository ${old} moved or was renamed (GitHub redirects it). Update the map or reinstall the tool from the new name.`;
   }
 
   /** fresh skips the remembered 404s, for releases a snapshot says existed. */

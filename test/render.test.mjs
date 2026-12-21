@@ -66,3 +66,10 @@ test('a change to files you did not install is a warning, not all clear', () => 
   const all = table([changed], { color: false, unicode: false }, true);
   assert.match(all, /1 asset replaced since snapshot · other platforms only/);
 });
+
+test('the header says how much of the scan the snapshot covers', () => {
+  const out = table([result('a', 'OK', { snapshot: 'covered' }), result('b', 'OK', { snapshot: 'missing' })], { color: false, unicode: false }, false, { snapshot: '2026-12-20T10:00:00Z' });
+  assert.match(out.split('\n')[1], /snapshot 2026-12-20 \(covers 1 of 2\)$/);
+  const full = table([result('a', 'OK', { snapshot: 'covered' })], { color: false, unicode: false }, false, { snapshot: '2026-12-20T10:00:00Z' });
+  assert.match(full.split('\n')[1], /snapshot 2026-12-20$/);
+});

@@ -126,11 +126,12 @@ async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]>
   return tools.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 }
 
-interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?: string | null; saved?: number }
+interface Run { results: Result[]; live: Result[]; baseline: boolean; snapshot?: string | null; saved?: number; rateLimitedUntil?: number }
 
 async function runOnce(options: Options): Promise<Run> {
   const status = progress(process.stderr, detectStyle(process.stderr));
   let live: Result[];
+  let rateLimitedUntil: number | undefined;
   const ledgerPath = options.ledger ?? defaultLedgerPath();
   const ledger = options.command === 'snapshot' ? undefined : await readLedger(ledgerPath);
   // A --ledger that points nowhere (a typo, or a file that never got
@@ -141,21 +142,26 @@ async function runOnce(options: Options): Promise<Run> {
     const discovered = await discover(options.map, options.mapOnly);
     const tools = options.explain ? discovered.filter(tool => tool.name === options.explain) : discovered;
     if (options.explain && !tools.length) throw new Error(`Tool ${options.explain} was not found in local inventory`);
-    const client = new GitHubClient(fetch, await authToken(), defaultCachePath());
+    const token = await authToken();
+    const client = new GitHubClient(fetch, token, defaultCachePath());
     const mapped = tools.filter(tool => tool.source).length;
+    // Each release can take a few tag lookups, so a big machine can use up
+    // the 60 anonymous requests an hour in one scan.
+    if (!token && mapped > 30) process.stderr.write(`No GitHub token, so GitHub allows 60 requests an hour and this scan needs ${mapped} or more. Set GITHUB_TOKEN or sign in with gh.\n`);
     status.update(`Checking GitHub releases 0/${mapped}`);
     live = await audit(tools, client, options.grace / 60_000, { strict: options.strict, recentMs: options.recent, snapshotted: new Set(Object.keys(ledger?.releases ?? {})) }, done => status.update(`Checking GitHub releases ${done}/${mapped}`));
     await client.saveCache();
+    rateLimitedUntil = client.rateLimitedUntil;
   } finally { status.done(); }
   if (options.command === 'snapshot') {
     const picked = options.only ? live.filter(result => options.only!.includes(result.tool.name)) : live;
     const missing = (options.only ?? []).filter(name => !live.some(result => result.tool.name === name));
     if (missing.length) throw new Error(`--only: ${missing.join(', ')} not found in local inventory`);
     const count = await writeSnapshot(picked, ledgerPath);
-    return { results: live, live, baseline: true, saved: count };
+    return { results: live, live, baseline: true, saved: count, rateLimitedUntil };
   }
   const taken = ledger ? Object.values(ledger.releases).map(release => release.captured_at).sort().pop() ?? null : null;
-  return { results: applyScope(compareLedger(live, ledger, options.strict), options.strict), live, baseline: !!ledger, snapshot: taken };
+  return { results: applyScope(compareLedger(live, ledger, options.strict), options.strict), live, baseline: !!ledger, snapshot: taken, rateLimitedUntil };
 }
 
 const shown = (path: string) => { const rel = relative(process.cwd(), path); return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : path; };
@@ -216,7 +222,7 @@ async function main(): Promise<void> {
   if (!options) { process.stdout.write(help); return; }
   if (options === 'version') { process.stdout.write(`${version()}\n`); return; }
   do {
-    const { results, live, baseline, snapshot, saved: count } = await runOnce(options);
+    const { results, live, baseline, snapshot, saved: count, rateLimitedUntil } = await runOnce(options);
     process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explainView(results, detectStyle(process.stdout)) : table(results, detectStyle(process.stdout), options.all, { version: version(), snapshot: options.command === 'snapshot' ? undefined : snapshot ?? null }));
     if (count !== undefined && !options.json) process.stdout.write('\n' + saved(count, options.ledger ?? defaultLedgerPath(), detectStyle(process.stdout)));
     if (options.command === 'check' && !baseline && !options.json && !options.explain) await firstRun(options, live);
@@ -227,9 +233,15 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    if (!results.length || results.some(result => result.error)) { process.exitCode = 2; return; }
+    const incomplete = !results.length || results.some(result => result.error);
+    if (incomplete) process.exitCode = 2;
     if (options.command !== 'watch') return;
-    await new Promise(resolve => setTimeout(resolve, options.interval));
+    // Keep watching through errors; after a rate limit, wait until it resets.
+    let wait = options.interval;
+    if (rateLimitedUntil) wait = Math.max(wait, Math.min(rateLimitedUntil - Date.now() + 5000, 2 * 60 * 60_000));
+    if (incomplete) process.stderr.write(`Check incomplete. Trying again at ${new Date(Date.now() + wait).toISOString().slice(11, 16)} UTC.\n`);
+    else process.exitCode = 0;
+    await new Promise(resolve => setTimeout(resolve, wait));
   } while (true);
 }
 

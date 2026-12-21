@@ -102,11 +102,17 @@ export function table(results: Result[], style: Style, all = false, context: Con
   const lines: string[] = [];
   const command = (text: string) => paint(text, 'cyan');
   const checked = results.filter(result => result.release).length;
+  // The date alone would hide releases the snapshot does not cover.
+  const coverage = () => {
+    const covered = results.filter(result => result.snapshot === 'covered').length;
+    const total = results.filter(result => result.snapshot).length;
+    return total > covered ? ` (covers ${covered} of ${total})` : '';
+  };
   const meta = [
     context.version,
     results.length ? plural(results.length, 'tool') : undefined,
     results.length ? plural(checked, 'release') : undefined,
-    context.snapshot === undefined || !results.length ? undefined : context.snapshot ? `snapshot ${day(context.snapshot)}` : 'no snapshot yet'
+    context.snapshot === undefined || !results.length ? undefined : context.snapshot ? `snapshot ${day(context.snapshot)}${coverage()}` : 'no snapshot yet'
   ].filter(Boolean).join(`  ${dot}  `);
   lines.push('');
   if (meta && 14 + meta.length < width) lines.push(paint('releasedrift', 'bold') + paint(`  ${meta}`, 'dim'), '');
