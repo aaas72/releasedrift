@@ -25,6 +25,8 @@ Options:
   --map FILE         Manual mappings (default: ./releasedrift.yml if present)
   --map-only         Check only the manual map; skip Homebrew, Go, Cargo, pipx and Scoop
   --ledger FILE      Snapshot file (default: ~/.releasedrift/ledger.json)
+  --only TOOL        With snapshot: update only this tool, e.g. to accept a
+                     legitimate re-upload (repeat or use commas for several)
   --explain TOOL     Show evidence and limits for one installed tool
   --grace DURATION   Late upload window (default: 10m)
   --recent DURATION  Late uploads newer than this count as drift (default: 30d)
@@ -41,7 +43,7 @@ Unauthenticated requests are limited to 60/hour.
 Exit codes: 0 no detected drift, 1 DRIFTED or MISMATCH, 2 error or incomplete check.
 `;
 
-interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; recent: number; strict: boolean; all: boolean; mapOnly: boolean; ledger?: string; interval: number; json: boolean }
+interface Options { command: 'check' | 'snapshot' | 'watch'; map?: string; explain?: string; grace: number; recent: number; strict: boolean; all: boolean; mapOnly: boolean; ledger?: string; only?: string[]; interval: number; json: boolean }
 
 function duration(value: string): number {
   const match = /^(\d+)(s|m|h|d)$/.exec(value);
@@ -66,6 +68,7 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
   let all = false;
   let mapOnly = false;
   let ledger: string | undefined;
+  let only: string[] | undefined;
   let json = false;
   let commandSeen = false;
   for (let i = 0; i < args.length; i++) {
@@ -76,11 +79,12 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     if (arg === '--strict') { strict = true; continue; }
     if (arg === '--all') { all = true; continue; }
     if (arg === '--map-only') { mapOnly = true; continue; }
-    if (arg === '--map' || arg === '--grace' || arg === '--interval' || arg === '--explain' || arg === '--recent' || arg === '--ledger') {
+    if (arg === '--map' || arg === '--grace' || arg === '--interval' || arg === '--explain' || arg === '--recent' || arg === '--ledger' || arg === '--only') {
       const value = args[++i];
       if (!value) throw new Error(`${arg} needs a value`);
       if (arg === '--map') map = value;
       if (arg === '--ledger') ledger = resolve(value);
+      if (arg === '--only') only = [...(only ?? []), ...value.split(',').map(name => name.trim()).filter(Boolean)];
       if (arg === '--explain') explain = value;
       if (arg === '--grace') grace = duration(value);
       if (arg === '--interval') interval = duration(value);
@@ -93,7 +97,8 @@ function parseArgs(args: string[]): Options | 'version' | undefined {
     throw new Error(`Unknown argument ${arg}`);
   }
   if (explain && command !== 'check') throw new Error('--explain is available with check only');
-  return { command, map, explain, grace, recent, strict, all, mapOnly, ledger, interval, json };
+  if (only && command !== 'snapshot') throw new Error('--only is available with snapshot only');
+  return { command, map, explain, grace, recent, strict, all, mapOnly, ledger, only, interval, json };
 }
 
 async function discover(map?: string, mapOnly = false): Promise<InstalledTool[]> {
@@ -133,7 +138,10 @@ async function runOnce(options: Options): Promise<Run> {
   } finally { status.done(); }
   const ledgerPath = options.ledger ?? defaultLedgerPath();
   if (options.command === 'snapshot') {
-    const count = await writeSnapshot(live, ledgerPath);
+    const picked = options.only ? live.filter(result => options.only!.includes(result.tool.name)) : live;
+    const missing = (options.only ?? []).filter(name => !live.some(result => result.tool.name === name));
+    if (missing.length) throw new Error(`--only: ${missing.join(', ')} not found in local inventory`);
+    const count = await writeSnapshot(picked, ledgerPath);
     return { results: live, live, baseline: true, saved: count };
   }
   const ledger = await readLedger(ledgerPath);

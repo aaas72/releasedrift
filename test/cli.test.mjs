@@ -22,7 +22,15 @@ test('CLI snapshots and detects a later digest change without network', async ()
   assert.equal(check.status, 1, check.stderr);
   const result = JSON.parse(check.stdout);
   assert.equal(result[0].verdict, 'DRIFTED');
-  assert.match(result[0].reasons[0], /digest changed/);
+  assert.match(result[0].reasons[0], /: replaced after the snapshot \(snapshot \d{4}-\d\d-\d\d\); GitHub's timestamps did not change; digest sha256:aaaaaaaaaaaa… → sha256:bbbbbbbbbbbb…$/);
+  const change = result[0].signals[0].change;
+  assert.equal(change.type, 'replaced');
+  assert.deepEqual(change.fields, ['digest']);
+  assert.equal(change.before.digest, `sha256:${'a'.repeat(64)}`);
+  assert.equal(change.after.digest, `sha256:${'b'.repeat(64)}`);
+  assert.ok(change.snapshot_at && change.after.updated_at);
+  const human = spawnSync(process.execPath, ['--import', mock, cli, 'check', '--map', map], { env: { ...env, MOCK_DIGEST: 'b'.repeat(64) }, encoding: 'utf8' });
+  assert.match(human.stdout, /1 asset replaced since snapshot · high confidence/);
   assert.equal(result[0].confidence, 'high');
   assert.equal(result[0].signals[0].confidence, 'high');
   const explained = spawnSync(process.execPath, ['--import', mock, cli, '--explain', 'tool', '--map', map], { env: { ...env, MOCK_DIGEST: 'b'.repeat(64) }, encoding: 'utf8' });
@@ -86,4 +94,26 @@ test('CI style: --map-only with a committed ledger file', async () => {
   const [result] = JSON.parse(local.stdout);
   assert.equal(result.tool.name, 'scoop-tool');
   assert.equal(result.verdict, 'MISMATCH');
+});
+
+test('snapshot --only accepts one tool and leaves the rest of the baseline alone', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-only-'));
+  const map = join(home, 'map.yml');
+  await writeFile(map, 'tool: acme/tool@v1.2.3\nother: acme/tool@v1.2.3-other\n');
+  const cli = resolve('dist/cli.js');
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), GITHUB_TOKEN: '', CI: 'true' };
+  const run = (args, digest) => spawnSync(process.execPath, ['--import', mock, cli, ...args, '--map-only', '--map', map, '--json'], { env: { ...env, MOCK_DIGEST: digest }, encoding: 'utf8' });
+  assert.equal(run(['snapshot'], 'a'.repeat(64)).status, 0);
+  const path = join(home, 'state', 'ledger.json');
+  const before = JSON.parse(await readFile(path, 'utf8'));
+  const accepted = run(['snapshot', '--only', 'tool'], 'b'.repeat(64));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const after = JSON.parse(await readFile(path, 'utf8'));
+  assert.equal(after.releases['acme/tool@v1.2.3'].assets[0].digest, `sha256:${'b'.repeat(64)}`);
+  assert.deepEqual(after.releases['acme/tool@v1.2.3-other'], before.releases['acme/tool@v1.2.3-other']);
+  const missing = run(['snapshot', '--only', 'nope'], 'b'.repeat(64));
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /--only: nope not found/);
+  const wrong = spawnSync(process.execPath, [cli, 'check', '--only', 'tool'], { env, encoding: 'utf8' });
+  assert.match(wrong.stderr, /--only is available with snapshot only/);
 });

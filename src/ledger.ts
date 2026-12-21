@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import type { Asset, Result } from './types.js';
+import type { Asset, AssetChange, AssetState, Result } from './types.js';
 
 export interface LedgerAsset { name: string; id?: number; digest?: string | null; created_at?: string | null; updated_at?: string | null }
 export interface LedgerRelease { captured_at: string; assets: LedgerAsset[] }
@@ -39,19 +39,44 @@ export async function writeSnapshot(results: Result[], path = defaultLedgerPath(
   return count;
 }
 
-function changes(oldAssets: LedgerAsset[], liveAssets: Asset[]): string[] {
+const state = (asset: LedgerAsset | Asset): AssetState => ({ id: asset.id ?? null, digest: asset.digest ?? null, created_at: asset.created_at ?? null, updated_at: asset.updated_at ?? null });
+
+/** One change per asset, with the snapshot and live values side by side. */
+function changes(oldAssets: LedgerAsset[], liveAssets: Asset[], snapshotAt?: string): AssetChange[] {
   const old = new Map(oldAssets.map(asset => [asset.name, asset]));
   const live = new Map(liveAssets.map(asset => [asset.name, asset]));
-  const found: string[] = [];
+  const found: AssetChange[] = [];
+  const at = snapshotAt ? { snapshot_at: snapshotAt } : {};
   for (const [name, before] of old) {
     const now = live.get(name);
-    if (!now) { found.push(`${name}: asset removed since snapshot`); continue; }
-    for (const field of ['digest', 'created_at', 'updated_at', 'id'] as const) {
-      if (before[field] != null && before[field] !== now[field]) found.push(`${name}: ${field} changed or became unavailable since snapshot`);
-    }
+    if (!now) { found.push({ asset: name, type: 'removed', fields: [], ...at, before: state(before) }); continue; }
+    const fields = (['digest', 'id', 'created_at', 'updated_at'] as const).filter(field => before[field] != null && before[field] !== now[field]);
+    if (!fields.length) continue;
+    // A new ID or creation time means the file was deleted and uploaded again.
+    const type = fields.some(field => field === 'id' || field === 'created_at' || field === 'digest') ? 'replaced' : 'modified';
+    found.push({ asset: name, type, fields, ...at, before: state(before), after: state(now) });
   }
-  for (const name of live.keys()) if (!old.has(name)) found.push(`${name}: asset added since snapshot`);
+  for (const [name, now] of live) if (!old.has(name)) found.push({ asset: name, type: 'added', fields: [], ...at, after: state(now) });
   return found;
+}
+
+const when = (value?: string | null) => value ? value.replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d).*$/, '$1 $2 UTC') : 'an unknown time';
+const short = (digest?: string | null) => digest ? digest.replace(/^(sha256:)?([0-9a-f]{12})[0-9a-f]+$/i, (_, prefix = '', head) => `${prefix}${head}…`) : 'none';
+
+/** "asset: what happened", so --explain can show the asset and its story on separate lines. */
+export function describe(change: AssetChange): string {
+  const since = change.snapshot_at ? ` (snapshot ${when(change.snapshot_at).slice(0, 10)})` : '';
+  if (change.type === 'removed') return `${change.asset}: removed since snapshot${since}`;
+  if (change.type === 'added') return `${change.asset}: added on ${when(change.after?.created_at ?? change.after?.updated_at)}${since}`;
+  const verb = change.type === 'replaced' ? 'replaced' : 'metadata changed';
+  // GitHub's timestamps only say when it happened if they changed too.
+  const dated = change.fields.includes('updated_at') || change.fields.includes('created_at');
+  const parts = [dated ? `${verb} on ${when(change.after?.updated_at ?? change.after?.created_at)}${since}` : `${verb} after the snapshot${since}; GitHub's timestamps did not change`];
+  if (change.fields.includes('digest')) parts.push(`digest ${short(change.before?.digest)} → ${short(change.after?.digest)}`);
+  else if (change.after?.digest == null && change.before?.digest) parts.push('new digest unavailable');
+  const other = change.fields.filter(field => field === 'id');
+  if (other.length) parts.push(`asset ID ${change.before?.id} → ${change.after?.id}`);
+  return `${change.asset}: ${parts.join('; ')}`;
 }
 
 export function compareLedger(results: Result[], ledger?: Ledger): Result[] {
@@ -60,8 +85,9 @@ export function compareLedger(results: Result[], ledger?: Ledger): Result[] {
     if (!result.release || !result.tag || !result.tool.source) return result;
     const before = ledger.releases[releaseKey(result)];
     if (!before) return { ...result, unchecked: [...result.unchecked, 'no local snapshot for this release'] };
-    const differences = changes(before.assets, result.release.assets ?? []);
+    const differences = changes(before.assets, result.release.assets ?? [], before.captured_at);
     if (!differences.length) return { ...result, checked: [...result.checked, 'local snapshot asset names, IDs, digests and timestamps'] };
-    return { ...result, verdict: 'DRIFTED', confidence: 'high', signals: [...differences.map(detail => ({ kind: 'snapshot-change' as const, detail, confidence: 'high' as const })), ...result.signals], reasons: [...differences, ...result.reasons], checked: [...result.checked, 'local snapshot asset names, IDs, digests and timestamps'] };
+    const signals = differences.map(change => ({ kind: 'snapshot-change' as const, asset: change.asset, detail: describe(change), confidence: 'high' as const, change }));
+    return { ...result, verdict: 'DRIFTED', confidence: 'high', signals: [...signals, ...result.signals], reasons: [...signals.map(signal => signal.detail), ...result.reasons], checked: [...result.checked, 'local snapshot asset names, IDs, digests and timestamps'] };
   });
 }

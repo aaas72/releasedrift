@@ -43,6 +43,19 @@ export interface Signal {
   confidence: Confidence;
   /** Shown in --explain and --json but never sets DRIFTED by itself. */
   informational?: boolean;
+  /** For snapshot-change signals: what the asset looked like in the snapshot and now. */
+  change?: AssetChange;
+}
+export interface AssetState { id?: number | null; digest?: string | null; created_at?: string | null; updated_at?: string | null }
+export interface AssetChange {
+  asset: string;
+  /** replaced: new upload under the same name; modified: metadata changed without a new upload. */
+  type: 'replaced' | 'modified' | 'removed' | 'added';
+  /** Fields that differ from the snapshot. */
+  fields: string[];
+  snapshot_at?: string;
+  before?: AssetState;
+  after?: AssetState;
 }
 export interface Result {
   tool: InstalledTool;

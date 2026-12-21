@@ -5,7 +5,7 @@ A GitHub release asset can be replaced after it is published, with the same tag 
 ![releasedrift checking five manually mapped releases, saving a snapshot, then explaining one result](https://raw.githubusercontent.com/janheinvanasseldonk/releasedrift/main/demo.gif)
 
 ```sh
-npx releasedrift@0.1.7
+npx releasedrift@0.1.8
 ```
 
 The first run finds tools installed with Homebrew, Go, Cargo, pipx and Scoop, checks their GitHub releases, and offers to save the result as a snapshot. After that, `releasedrift check` exits 1 when an asset has changed since the snapshot. Run it on a schedule: from cron or launchd on a machine, or [in CI](#use-in-ci).
@@ -25,9 +25,9 @@ The default 10 minute window is configurable with `--grace 30m`. Use `--explain 
 ## Use it on a machine
 
 ```sh
-npx releasedrift@0.1.7 snapshot        # save a baseline
-npx releasedrift@0.1.7 check           # compare with it; exit 1 on drift
-npx releasedrift@0.1.7 --explain fd    # evidence for one tool
+npx releasedrift@0.1.8 snapshot        # save a baseline
+npx releasedrift@0.1.8 check           # compare with it; exit 1 on drift
+npx releasedrift@0.1.8 --explain fd    # evidence for one tool
 ```
 
 `watch --interval 1h` repeats the check and stops at the first drift. Release binaries you install by hand can be added to `./releasedrift.yml` as `name: owner/repo@tag`.
@@ -43,7 +43,7 @@ ripgrep: BurntSushi/ripgrep@15.1.0
 ```
 
 ```sh
-npx releasedrift@0.1.7 snapshot --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
+npx releasedrift@0.1.8 snapshot --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
 git add .github/releasedrift
 ```
 
@@ -67,17 +67,59 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: >
-          npx --yes releasedrift@0.1.7 check
+          npx --yes releasedrift@0.1.8 check
           --map-only --map .github/releasedrift/map.yml
           --ledger .github/releasedrift/ledger.json
 ```
 
 This repository runs the same check in its own [workflow](.github/workflows/drift.yml) against its [map](.github/releasedrift/map.yml); it runs from a temporary directory only because npx would otherwise pick up the local package of the same name. `--map-only` skips Homebrew, Go, Cargo, pipx and Scoop, so the result does not depend on what the runner has installed. When you bump a version in the map on purpose, run `snapshot` again and commit the new ledger.
 
+### When an asset really was re-uploaded
+
+Maintainers sometimes fix a broken binary under the same tag. After checking the change with `--explain TOOL`, accept the new state for that tool only:
+
+```sh
+npx releasedrift@0.1.8 snapshot --only TOOL --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
+git commit -am "Accept re-uploaded TOOL assets"
+```
+
+Every other release keeps its old baseline. Because the ledger is committed, the git history records who accepted which change and when.
+
+### JSON output
+
+`--json` prints an array with one object per tool. These fields are stable: `tool.name`, `tool.version`, `tool.source` (`owner`, `repo`), `tag`, `verdict`, `confidence`, `reasons`, `checked`, `unchecked` and `signals`. Each signal has `kind`, `asset`, `detail` and `confidence`. A `snapshot-change` signal also has `change`:
+
+```json
+{
+  "asset": "tool.tar.gz",
+  "type": "replaced",
+  "fields": ["digest", "id", "created_at", "updated_at"],
+  "snapshot_at": "2026-12-01T09:00:00.000Z",
+  "before": { "id": 17, "digest": "sha256:aaaa…", "created_at": "…", "updated_at": "…" },
+  "after": { "id": 52, "digest": "sha256:bbbb…", "created_at": "…", "updated_at": "…" }
+}
+```
+
+`type` is `replaced` (new upload or new digest under the same name), `modified` (metadata only), `removed` or `added`. To open an issue when the scheduled check finds drift, add a step after the check:
+
+```yaml
+      - name: Open an issue on drift
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          npx --yes releasedrift@0.1.8 check --json --map-only --map .github/releasedrift/map.yml \
+            --ledger .github/releasedrift/ledger.json > drift.json || true
+          jq -r '.[] | select(.verdict == "DRIFTED" or .verdict == "MISMATCH") | "- \(.tool.name) \(.tool.version): \(.reasons[0])"' drift.json > body.md
+          gh issue create --title "Release drift detected" --body-file body.md
+```
+
+The job needs `issues: write` permission for that step.
+
 ## Trusting releasedrift itself
 
 - Pin a version, as in the examples above. `npx releasedrift` without a version can run an older copy cached on your machine, or a newer release you have not reviewed.
-- Every GitHub release of `releasedrift` is [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases); check one with `gh release verify v0.1.7 -R janheinvanasseldonk/releasedrift`.
+- Every GitHub release of `releasedrift` is [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases); check one with `gh release verify v0.1.8 -R janheinvanasseldonk/releasedrift`.
 - Since 0.1.1 the npm package is published from GitHub Actions with [trusted publishing](https://docs.npmjs.com/trusted-publishers) and signed provenance that links it to the release commit. After installing, `npm audit signatures` checks it.
 - It has no runtime dependencies, never runs the tools it checks, and only talks to `api.github.com`.
 
@@ -127,7 +169,7 @@ The map uses the simple `name: owner/repo@version` format shown above. The versi
 
 ### Snapshots and cache
 
-`snapshot` writes `~/.releasedrift/ledger.json` (or the file given with `--ledger`) with asset names, IDs, SHA-256 digests when available, and creation and update timestamps. `check` compares live assets with that snapshot. `watch` repeats the check and stops with exit code 1 when it finds drift or a SHA-256 mismatch. A snapshot is trust on first use: it cannot establish whether an asset was changed before the snapshot. Running `snapshot` again replaces the baseline for releases it can fetch.
+`snapshot` writes `~/.releasedrift/ledger.json` (or the file given with `--ledger`) with asset names, IDs, SHA-256 digests when available, and creation and update timestamps. `check` compares live assets with that snapshot. `watch` repeats the check and stops with exit code 1 when it finds drift or a SHA-256 mismatch. A snapshot is trust on first use: it cannot establish whether an asset was changed before the snapshot. Running `snapshot` again replaces the baseline for releases it can fetch; `snapshot --only TOOL` replaces it for one tool. When an asset changes, the report names the asset, when GitHub says it was uploaded (if its timestamps changed), and the old and new digest.
 
 Checks do not modify installed tools. `snapshot` writes the ledger, and any command may write `~/.releasedrift/cache.json` with GitHub release JSON and ETags. A later check sends `If-None-Match` and uses the cached release on a `304` response. [GitHub says](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api) an authenticated `304` conditional request avoids the primary rate limit. Set `RELEASEDRIFT_HOME` to use another state directory. No downloaded binaries are run or fetched by `releasedrift`.
 

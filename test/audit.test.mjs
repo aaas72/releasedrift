@@ -253,3 +253,19 @@ test('a dropped connection is retried once', async () => {
   const result = (await audit([tool], new GitHubClient(failing, 'token')))[0];
   assert.match(result.reasons[0], /Network error reaching api\.github\.com/);
 });
+
+test('a swapped asset is described with its new upload time and old and new digest', async () => {
+  const { compareLedger } = await import('../dist/ledger.js');
+  const tool = { name: 'cli', version: '1.0', source: { owner: 'o', repo: 'cli' }, evidence: { discoverer: 'manual', detail: 'x' } };
+  const before = { name: 'cli.zip', id: 1, digest: 'sha256:' + '1'.repeat(64), created_at: '2026-10-01T10:00:00Z', updated_at: '2026-10-01T10:00:00Z' };
+  const now = { name: 'cli.zip', id: 2, digest: 'sha256:' + '2'.repeat(64), created_at: '2026-10-19T09:00:00Z', updated_at: '2026-10-19T09:01:00Z' };
+  const live = [{ tool, tag: 'v1.0', verdict: 'UNPROTECTED', reasons: [], checked: [], unchecked: [], signals: [], release: { tag_name: 'v1.0', assets: [now, { name: 'new.zip', id: 3, created_at: '2026-10-19T09:02:00Z', updated_at: '2026-10-19T09:02:00Z' }] } }];
+  const ledger = { version: 1, releases: { 'o/cli@v1.0': { captured_at: '2026-10-02T00:00:00Z', assets: [before] } } };
+  const [result] = compareLedger(live, ledger);
+  assert.equal(result.verdict, 'DRIFTED');
+  assert.equal(result.signals[0].detail, 'cli.zip: replaced on 2026-10-19 09:01 UTC (snapshot 2026-10-02); digest sha256:111111111111… → sha256:222222222222…; asset ID 1 → 2');
+  assert.deepEqual(result.signals[0].change.fields, ['digest', 'id', 'created_at', 'updated_at']);
+  assert.equal(result.signals[1].change.type, 'added');
+  const { detail } = await import('../dist/render.js');
+  assert.equal(detail(result), '1 asset replaced, 1 asset added since snapshot, last on 2026-10-19 · high confidence');
+});

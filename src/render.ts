@@ -55,7 +55,13 @@ export function detail(result: Result): string {
   if (result.verdict === 'DRIFTED') {
     const parts: string[] = [];
     const snapshot = byKind('snapshot-change');
-    if (snapshot.length) parts.push(`${plural(snapshot.length, 'change')} since snapshot`);
+    if (snapshot.length) {
+      const kinds = new Map<string, number>();
+      for (const signal of snapshot) { const type = signal.change?.type ?? 'changed'; kinds.set(type, (kinds.get(type) ?? 0) + 1); }
+      const latest = snapshot.filter(signal => signal.change && (signal.change.type === 'added' || signal.change.fields.some(field => field.endsWith('_at')))).map(signal => signal.change?.after?.updated_at ?? signal.change?.after?.created_at).filter((value): value is string => !!value).sort().pop();
+      const what = [...kinds].map(([type, count]) => `${plural(count, 'asset')} ${type === 'modified' ? 'changed' : type}`).join(', ');
+      parts.push(`${what} since snapshot${latest ? `, last on ${day(latest)}` : ''}`);
+    }
     const late = byKind('late-update');
     if (late.length) {
       const dates = late.map(signal => /(?:uploaded|updated) (\S+),/.exec(signal.detail)?.[1]).filter((value): value is string => !!value).sort();
