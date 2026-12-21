@@ -1,6 +1,6 @@
 # Contributing
 
-The most useful contribution is another install discoverer. Apt, Scoop, mise, asdf, Nix, and pipx are good starting points.
+The most useful contribution is another install discoverer. Apt, mise, asdf, and Nix are good starting points.
 
 1. Add one file in `src/discoverers/` exporting a `Discoverer` with `name` and `discover()`.
 2. Return `InstalledTool` entries with a name, installed version, GitHub owner and repository when known, and evidence explaining how the mapping was found. Leave `source` undefined when it cannot be established locally, so the result becomes `UNKNOWN`.
