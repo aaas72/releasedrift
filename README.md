@@ -5,7 +5,7 @@ A GitHub release asset can be replaced after it is published, with the same tag 
 ![releasedrift checking five manually mapped releases, saving a snapshot, then explaining one result](https://raw.githubusercontent.com/janheinvanasseldonk/releasedrift/main/demo.gif)
 
 ```sh
-npx releasedrift@0.1.10
+npx releasedrift@0.1.11
 ```
 
 The first run finds tools installed with Homebrew, Go, Cargo, pipx and Scoop, checks their GitHub releases, and offers to save the result as a snapshot. After that, `releasedrift check` exits 1 when a release file you installed has changed, or the release was deleted, since the snapshot. Run it on a schedule: from cron or launchd on a machine, or [in CI](#use-in-ci).
@@ -26,9 +26,9 @@ The default 10 minute window is configurable with `--grace 30m`. Use `--explain 
 ## Use it on a machine
 
 ```sh
-npx releasedrift@0.1.10 snapshot        # save a baseline
-npx releasedrift@0.1.10 check           # compare with it; exit 1 on drift
-npx releasedrift@0.1.10 --explain fd    # evidence for one tool
+npx releasedrift@0.1.11 snapshot        # save a baseline
+npx releasedrift@0.1.11 check           # compare with it; exit 1 on drift
+npx releasedrift@0.1.11 --explain fd    # evidence for one tool
 ```
 
 `watch --interval 1h` repeats the check and stops at the first drift. Release binaries you install by hand can be added to `./releasedrift.yml` as `name: owner/repo@tag`.
@@ -44,7 +44,7 @@ ripgrep: BurntSushi/ripgrep@15.1.0
 ```
 
 ```sh
-npx releasedrift@0.1.10 snapshot --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
+npx releasedrift@0.1.11 snapshot --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
 git add .github/releasedrift
 ```
 
@@ -68,7 +68,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: >
-          npx --yes releasedrift@0.1.10 check
+          npx --yes releasedrift@0.1.11 check
           --map-only --map .github/releasedrift/map.yml
           --ledger .github/releasedrift/ledger.json
 ```
@@ -82,7 +82,7 @@ The committed ledger is what the check trusts, so a pull request that edits it c
 Maintainers sometimes fix a broken binary under the same tag. After checking the change with `--explain TOOL`, accept the new state for that tool only:
 
 ```sh
-npx releasedrift@0.1.10 snapshot --only TOOL --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
+npx releasedrift@0.1.11 snapshot --only TOOL --map-only --map .github/releasedrift/map.yml --ledger .github/releasedrift/ledger.json
 git commit -am "Accept re-uploaded TOOL assets"
 ```
 
@@ -111,7 +111,7 @@ Every other release keeps its old baseline. Because the ledger is committed, the
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          npx --yes releasedrift@0.1.10 check --json --map-only --map .github/releasedrift/map.yml \
+          npx --yes releasedrift@0.1.11 check --json --map-only --map .github/releasedrift/map.yml \
             --ledger .github/releasedrift/ledger.json > drift.json || true
           jq -r '.[] | select(.verdict == "DRIFTED" or .verdict == "MISMATCH") | "- \(.tool.name) \(.tool.version): \(.reasons[0])"' drift.json > body.md
           gh issue create --title "Release drift detected" --body-file body.md
@@ -122,7 +122,7 @@ The job needs `issues: write` permission for that step.
 ## Trusting releasedrift itself
 
 - Pin a version, as in the examples above. `npx releasedrift` without a version can run an older copy cached on your machine, or a newer release you have not reviewed.
-- Every GitHub release of `releasedrift` is [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases); check one with `gh release verify v0.1.10 -R janheinvanasseldonk/releasedrift`.
+- Every GitHub release of `releasedrift` is [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases); check one with `gh release verify v0.1.11 -R janheinvanasseldonk/releasedrift`.
 - Since 0.1.1 the npm package is published from GitHub Actions with [trusted publishing](https://docs.npmjs.com/trusted-publishers) and signed provenance that links it to the release commit. After installing, `npm audit signatures` checks it.
 - It has no runtime dependencies, never runs the tools it checks, and only talks to `api.github.com`.
 
