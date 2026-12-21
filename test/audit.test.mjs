@@ -138,6 +138,8 @@ test('authentication prefers GITHUB_TOKEN and falls back to gh auth token', asyn
   const base = { ...process.env, PATH: dir };
   const fromEnv = spawnSync(process.execPath, args, { env: { ...base, GITHUB_TOKEN: 'env-token' }, encoding: 'utf8' });
   assert.equal(fromEnv.stdout, 'env-token');
+  // The stand-in gh is a shell script, which Windows cannot run directly.
+  if (process.platform === 'win32') return;
   const fromGh = spawnSync(process.execPath, args, { env: { ...base, GITHUB_TOKEN: '' }, encoding: 'utf8' });
   assert.equal(fromGh.stdout, 'fixture-token');
 });
