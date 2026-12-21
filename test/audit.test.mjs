@@ -267,5 +267,43 @@ test('a swapped asset is described with its new upload time and old and new dige
   assert.deepEqual(result.signals[0].change.fields, ['digest', 'id', 'created_at', 'updated_at']);
   assert.equal(result.signals[1].change.type, 'added');
   const { detail } = await import('../dist/render.js');
-  assert.equal(detail(result), '1 asset replaced, 1 asset added since snapshot, last on 2026-10-19 · high confidence');
+  // The added file is a note; only the replaced one fails the check.
+  assert.equal(detail(result), '1 asset replaced since snapshot, last on 2026-10-19 · high confidence');
+  assert.equal(result.signals.find(signal => signal.change?.type === 'added').scope, 'added-file');
+});
+
+test('new files and label edits are notes; --strict still counts them', async () => {
+  const { compareLedger } = await import('../dist/ledger.js');
+  const tool = { name: 'cli', version: '1.0', source: { owner: 'o', repo: 'cli' }, evidence: { discoverer: 'manual', detail: 'x' } };
+  const asset = { name: 'cli.zip', id: 1, digest: 'sha256:' + '1'.repeat(64), created_at: '2026-10-01T10:00:00Z', updated_at: '2026-10-01T10:00:00Z' };
+  const ledger = { version: 1, releases: { 'o/cli@v1.0': { captured_at: '2026-10-02T00:00:00Z', assets: [asset] } } };
+  const live = assets => [{ tool, tag: 'v1.0', verdict: 'UNPROTECTED', reasons: [], checked: [], unchecked: [], signals: [], release: { tag_name: 'v1.0', assets } }];
+  const added = [asset, { name: 'cli.zip.sig', id: 2, created_at: '2026-10-10T00:00:00Z', updated_at: '2026-10-10T00:00:00Z' }];
+  assert.equal(compareLedger(live(added), ledger)[0].verdict, 'CHANGED');
+  assert.equal(compareLedger(live(added), ledger, true)[0].verdict, 'DRIFTED');
+  const relabelled = [{ ...asset, updated_at: '2026-10-11T00:00:00Z' }];
+  const [label] = compareLedger(live(relabelled), ledger);
+  assert.equal(label.verdict, 'UNPROTECTED');
+  assert.equal(label.signals[0].scope, 'metadata-only');
+  assert.equal(compareLedger(live(relabelled), ledger, true)[0].verdict, 'DRIFTED');
+});
+
+test('a release republished under another spelling of its tag is drift', async () => {
+  const { compareLedger } = await import('../dist/ledger.js');
+  const tool = { name: 'cli', version: '1.0', source: { owner: 'o', repo: 'cli' }, evidence: { discoverer: 'go', detail: 'x', install: 'source' } };
+  const ledger = { version: 1, releases: { 'o/cli@v1.0': { captured_at: '2026-10-02T00:00:00Z', assets: [] } } };
+  const live = [{ tool, tag: '1.0', verdict: 'UNPROTECTED', reasons: [], checked: [], unchecked: [], signals: [], release: { tag_name: '1.0', assets: [] } }];
+  const [result] = compareLedger(live, ledger);
+  assert.equal(result.verdict, 'DRIFTED');
+  assert.equal(result.tag, 'v1.0');
+  assert.match(result.reasons[0], /^v1\.0: release deleted since snapshot \(snapshot 2026-10-02\); tag 1\.0 answers instead$/);
+});
+
+test('snapshotted tags are asked first', async () => {
+  const asked = [];
+  const client = { release: async (_source, tag) => { asked.push(tag); return { tag_name: tag, immutable: true, published_at: '2026-01-01T00:00:00Z', author: { login: 'a' }, assets: [] }; } };
+  const tool = { name: 'cli', version: '1.0', source: { owner: 'o', repo: 'cli' }, evidence: { discoverer: 'go', detail: 'x' } };
+  const [result] = await audit([tool], client, 10, { snapshotted: new Set(['o/cli@1.0']) });
+  assert.deepEqual(asked, ['1.0']);
+  assert.equal(result.tag, '1.0');
 });

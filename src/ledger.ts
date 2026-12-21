@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import type { Asset, AssetChange, AssetState, Result } from './types.js';
+import type { Asset, AssetChange, AssetState, Result, Signal } from './types.js';
 import { tagCandidates } from './audit.js';
 
 export interface LedgerAsset { name: string; id?: number; digest?: string | null; created_at?: string | null; updated_at?: string | null }
@@ -80,25 +80,37 @@ export function describe(change: AssetChange): string {
   return `${change.asset}: ${parts.join('; ')}`;
 }
 
-export function compareLedger(results: Result[], ledger?: Ledger): Result[] {
+export function compareLedger(results: Result[], ledger?: Ledger, strict = false): Result[] {
   return results.map(result => {
     if (!ledger) return { ...result, unchecked: [...result.unchecked, 'no local snapshot; run releasedrift snapshot to establish a baseline'] };
-    if (!result.release && !result.error && result.tool.source) {
-      // The release is gone (404) but the snapshot says it existed: that is drift, not "not checked".
-      const source = result.tool.source;
-      const tag = tagCandidates(result.tool).find(candidate => ledger.releases[`${source.owner}/${source.repo}@${candidate}`]);
-      if (tag) {
-        const before = ledger.releases[`${source.owner}/${source.repo}@${tag}`];
-        const detail = `${tag}: release deleted since snapshot (snapshot ${when(before.captured_at).slice(0, 10)}); GitHub returns 404 for this tag`;
-        return { ...result, tag, verdict: 'DRIFTED', confidence: 'high', signals: [{ kind: 'release-deleted', detail, confidence: 'high' }, ...result.signals], reasons: [detail], checked: [...result.checked, 'release still exists, compared with local snapshot'] };
-      }
+    if (result.error || !result.tool.source) return result;
+    const source = result.tool.source;
+    const key = (tag: string) => `${source.owner}/${source.repo}@${tag}`;
+    // Tags in the snapshot are asked first, so if one is here but did not
+    // answer, that release is gone, even if another spelling of the tag did.
+    const saved = tagCandidates(result.tool).find(tag => ledger.releases[key(tag)]);
+    if (saved && (!result.release || result.tag !== saved)) {
+      const before = ledger.releases[key(saved)];
+      const instead = result.release && result.tag ? `; tag ${result.tag} answers instead` : '; GitHub returns 404 for this tag';
+      const detail = `${saved}: release deleted since snapshot (snapshot ${when(before.captured_at).slice(0, 10)})${instead}`;
+      return { ...result, tag: saved, verdict: 'DRIFTED', confidence: 'high', snapshot: 'covered', signals: [{ kind: 'release-deleted', detail, confidence: 'high' }, ...result.signals], reasons: [detail, ...result.reasons], checked: [...result.checked, 'release still exists, compared with local snapshot'] };
     }
-    if (!result.release || !result.tag || !result.tool.source) return result;
+    if (!result.release || !result.tag) return result;
     const before = ledger.releases[releaseKey(result)];
-    if (!before) return { ...result, unchecked: [...result.unchecked, 'no local snapshot for this release'] };
+    if (!before) return { ...result, snapshot: 'missing', unchecked: [...result.unchecked, 'no local snapshot for this release'] };
+    const checked = [...result.checked, 'local snapshot asset names, IDs, digests and timestamps'];
     const differences = changes(before.assets, result.release.assets ?? [], before.captured_at);
-    if (!differences.length) return { ...result, checked: [...result.checked, 'local snapshot asset names, IDs, digests and timestamps'] };
-    const signals = differences.map(change => ({ kind: 'snapshot-change' as const, asset: change.asset, detail: describe(change), confidence: 'high' as const, change }));
-    return { ...result, verdict: 'DRIFTED', confidence: 'high', signals: [...signals, ...result.signals], reasons: [...signals.map(signal => signal.detail), ...result.reasons], checked: [...result.checked, 'local snapshot asset names, IDs, digests and timestamps'] };
+    if (!differences.length) return { ...result, snapshot: 'covered', checked };
+    // A new file or a label edit cannot change a file you already have, so
+    // those are shown but only fail the check with --strict.
+    const signals: Signal[] = differences.map(change => {
+      const scope = strict ? undefined : change.type === 'added' ? 'added-file' as const : change.type === 'modified' ? 'metadata-only' as const : undefined;
+      return { kind: 'snapshot-change', asset: change.asset, detail: describe(change), confidence: 'high', change, ...(scope ? { informational: true, scope } : {}) };
+    });
+    const all = [...signals, ...result.signals];
+    const reasons = [...signals.map(signal => signal.detail), ...result.reasons];
+    if (signals.some(signal => !signal.informational)) return { ...result, snapshot: 'covered', verdict: 'DRIFTED', confidence: 'high', signals: all, reasons, checked };
+    if (result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH' || !signals.some(signal => signal.scope === 'added-file')) return { ...result, snapshot: 'covered', signals: all, reasons, checked };
+    return { ...result, snapshot: 'covered', verdict: 'CHANGED', confidence: undefined, signals: all, reasons: ['New files were added to the release since the snapshot; the files that were already there did not change', ...reasons], checked };
   });
 }

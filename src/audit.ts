@@ -175,9 +175,14 @@ export function tagCandidates(tool: InstalledTool): string[] {
 async function auditOne(tool: InstalledTool, client: GitHubClient, graceMinutes: number, policy: Policy): Promise<Result> {
     if (!tool.source) return { tool, verdict: 'UNKNOWN', reasons: [tool.evidence.detail.startsWith('Discovery failed:') ? tool.evidence.detail : 'GitHub repository could not be determined locally'], checked: [], unchecked: ['release metadata'], signals: [], error: tool.evidence.detail.startsWith('Discovery failed:') };
     try {
-      const candidates = tagCandidates(tool);
+      const source = tool.source;
+      const known = (tag: string) => !!policy.snapshotted?.has(`${source.owner}/${source.repo}@${tag}`);
+      // A tag in the snapshot is asked first, so a release republished under
+      // another spelling of the tag cannot take its place unnoticed.
+      const all = tagCandidates(tool);
+      const candidates = [...all.filter(known), ...all.filter(tag => !known(tag))];
       for (const [index, tag] of candidates.entries()) {
-        const release = await client.release(tool.source, tag, !!policy.snapshotted?.has(`${tool.source.owner}/${tool.source.repo}@${tag}`));
+        const release = await client.release(source, tag, known(tag));
         if (!release) continue;
         const result = assess(tool, release, graceMinutes, policy);
         if (index > 0) result.checked.push(`release tag ${tag} found after trying ${candidates.slice(0, index).join(', ')}`);

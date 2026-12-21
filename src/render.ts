@@ -55,7 +55,8 @@ export function detail(result: Result): string {
   if (result.verdict === 'CHANGED') {
     const demoted = result.signals.filter(signal => signal.scope);
     const source = demoted.some(signal => signal.scope === 'built-from-source');
-    return `${summary(demoted).join('; ') || 'release changed'} · ${source ? 'built from source, not from these files' : 'other platforms only'}`;
+    const platform = demoted.some(signal => signal.scope === 'other-platform');
+    return `${summary(demoted).join('; ') || 'release changed'} · ${source ? 'built from source, not from these files' : platform ? 'other platforms only' : 'existing files unchanged'}`;
   }
   if (result.verdict === 'DRIFTED') {
     const parts = summary(counted);
@@ -193,6 +194,14 @@ export function table(results: Result[], style: Style, all = false, context: Con
   } else if (results.some(result => result.error)) {
     lines.push(paint(`${icon('UNKNOWN')} Some releases could not be checked; the run is incomplete.`, 'yellow', 'bold'));
     next('releasedrift --all', 'see which ones and why');
+  } else if (context.snapshot && results.some(result => result.snapshot === 'missing')) {
+    // Saying "All clear" here would hide that new versions are not covered.
+    const covered = results.filter(result => result.snapshot === 'covered').length;
+    const missing = [...new Set(results.filter(result => result.snapshot === 'missing').map(result => result.tool.name))];
+    lines.push(paint(`${icon('OK')} No changes in ${plural(covered, 'release')} from your snapshot.`, 'green', 'bold'));
+    const gap = `${icon('CHANGED')} ${missing.length === 1 ? '1 release is' : `${missing.length} releases are`} not in it yet: `;
+    lines.push(paint(gap, 'yellow', 'bold') + paint(fit(missing.join(', '), Math.max(12, width - gap.length - 1)), 'dim'));
+    next('releasedrift snapshot', 'add new versions to the baseline');
   } else {
     const aside = context.snapshot ? ' No release assets changed since your snapshot.' : checked ? ` No recent changes in ${plural(checked, 'release')}.` : '';
     lines.push(paint(`${icon('OK')} All clear.`, 'green', 'bold') + (aside.length + 12 < width ? paint(aside, 'dim') : ''));

@@ -33,7 +33,8 @@ Options:
   --grace DURATION   Late upload window (default: 10m)
   --recent DURATION  Late uploads newer than this count as drift (default: 30d)
   --strict           Count every change as drift: late uploads however old,
-                     other platforms' files, and tools built from source
+                     other platforms' files, new files, label edits, and
+                     tools built from source
   --interval DURATION  Watch interval (default: 1h)
   --json             Machine-readable results
   --all              List every tool, including unprotected and OK ones
@@ -132,6 +133,9 @@ async function runOnce(options: Options): Promise<Run> {
   let live: Result[];
   const ledgerPath = options.ledger ?? defaultLedgerPath();
   const ledger = options.command === 'snapshot' ? undefined : await readLedger(ledgerPath);
+  // A --ledger that points nowhere (a typo, or a file that never got
+  // committed) would otherwise look like a clean run.
+  if (options.ledger && options.command !== 'snapshot' && !ledger) throw new Error(`snapshot file ${shown(ledgerPath)} not found. Create it with: releasedrift snapshot --ledger ${shown(ledgerPath)}`);
   try {
     status.update('Reading local inventory');
     const discovered = await discover(options.map, options.mapOnly);
@@ -151,7 +155,7 @@ async function runOnce(options: Options): Promise<Run> {
     return { results: live, live, baseline: true, saved: count };
   }
   const taken = ledger ? Object.values(ledger.releases).map(release => release.captured_at).sort().pop() ?? null : null;
-  return { results: applyScope(compareLedger(live, ledger), options.strict), live, baseline: !!ledger, snapshot: taken };
+  return { results: applyScope(compareLedger(live, ledger, options.strict), options.strict), live, baseline: !!ledger, snapshot: taken };
 }
 
 const shown = (path: string) => { const rel = relative(process.cwd(), path); return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : path; };
@@ -194,6 +198,19 @@ async function firstRun(options: Options, live: Result[]): Promise<void> {
   } finally { prompt.close(); }
 }
 
+/** After an upgrade the new version has no baseline yet; offer to add it. */
+async function addNew(options: Options, results: Result[]): Promise<void> {
+  const fresh = results.filter(result => result.snapshot === 'missing');
+  if (!fresh.length || !interactive()) return;
+  const style = detectStyle(process.stdout);
+  const ledgerPath = options.ledger ?? defaultLedgerPath();
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const ask = `\n${ansi(style, 36, 39)('?')} ${ansi(style, 1, 22)(`Add ${fresh.length === 1 ? 'this release' : `these ${fresh.length} releases`} to your snapshot?`)} ${ansi(style, 2, 22)('(y/N)')} `;
+    if (/^y(es)?$/i.test((await prompt.question(ask)).trim())) process.stdout.write(saved(await writeSnapshot(fresh, ledgerPath), ledgerPath, style));
+  } finally { prompt.close(); }
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   if (!options) { process.stdout.write(help); return; }
@@ -203,6 +220,7 @@ async function main(): Promise<void> {
     process.stdout.write(options.json ? JSON.stringify(results.map(({ release, ...result }) => result), null, 2) + '\n' : options.explain ? explainView(results, detectStyle(process.stdout)) : table(results, detectStyle(process.stdout), options.all, { version: version(), snapshot: options.command === 'snapshot' ? undefined : snapshot ?? null }));
     if (count !== undefined && !options.json) process.stdout.write('\n' + saved(count, options.ledger ?? defaultLedgerPath(), detectStyle(process.stdout)));
     if (options.command === 'check' && !baseline && !options.json && !options.explain) await firstRun(options, live);
+    if (options.command === 'check' && baseline && !options.json && !options.explain) await addNew(options, results);
     const critical = results.some(result => result.verdict === 'DRIFTED' || result.verdict === 'MISMATCH');
     if (critical) {
       if (options.command === 'watch') process.stderr.write('Release drift detected. Stopping watch.\n');

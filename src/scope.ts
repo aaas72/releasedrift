@@ -42,10 +42,13 @@ export function applyScope(results: Result[], strict = false, host: Host = { pla
   return results.map(result => {
     if (result.verdict !== 'DRIFTED') return result;
     const source = result.tool.evidence.install === 'source';
+    // A map entry is often watched from a CI runner on another OS, for files
+    // people download elsewhere, so every platform counts there.
+    const anyPlatform = result.tool.evidence.discoverer === 'manual';
     let demoted = 0;
     const signals = result.signals.map(signal => {
       if (signal.informational || !scoped(signal)) return signal;
-      const scope: Signal['scope'] = source ? 'built-from-source' : signal.asset && otherPlatform(signal.asset, host) ? 'other-platform' : undefined;
+      const scope: Signal['scope'] = source ? 'built-from-source' : !anyPlatform && signal.asset && otherPlatform(signal.asset, host) ? 'other-platform' : undefined;
       if (!scope) return signal;
       demoted++;
       return { ...signal, informational: true, scope };

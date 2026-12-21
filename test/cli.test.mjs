@@ -69,12 +69,14 @@ test('CI style: --map-only with a committed ledger file', async () => {
   // --map-only must ignore Scoop even when the installed pin differs.
   const env = { ...process.env, RELEASEDRIFT_HOME: join(home, 'state'), SCOOP: scoop, GITHUB_TOKEN: 'fixture', CI: 'true' };
   const run = (args, digest) => spawnSync(process.execPath, ['--import', mock, cli, ...args, '--map-only', '--map', map, '--ledger', ledger], { env: { ...env, MOCK_DIGEST: digest }, encoding: 'utf8' });
+  // A --ledger that does not exist must not pass as a clean run.
   const first = run(['check'], 'a'.repeat(64));
-  assert.equal(first.status, 0, first.stderr);
-  assert.match(first.stderr, /No snapshot yet\. Save one with releasedrift snapshot/);
-  assert.doesNotMatch(first.stdout, /homebrew/i);
-  assert.doesNotMatch(first.stdout, /scoop-tool/);
-  assert.equal(run(['snapshot'], 'a'.repeat(64)).status, 0);
+  assert.equal(first.status, 2, first.stderr);
+  assert.match(first.stderr, /snapshot file .*releasedrift\.ledger\.json not found/);
+  const snapshot = run(['snapshot'], 'a'.repeat(64));
+  assert.equal(snapshot.status, 0);
+  assert.doesNotMatch(snapshot.stdout, /homebrew/i);
+  assert.doesNotMatch(snapshot.stdout, /scoop-tool/);
   assert.ok(JSON.parse(await readFile(ledger, 'utf8')).releases['acme/tool@v1.2.3']);
   const same = run(['check'], 'a'.repeat(64));
   assert.equal(same.status, 0, same.stderr);
@@ -143,4 +145,21 @@ test('a release deleted after the snapshot fails the check, every time', async (
   const unknown = spawnSync(process.execPath, ['--import', mock, cli, 'check', '--json', '--map', other], { env: { ...env, MOCK_MISSING: '1' }, encoding: 'utf8' });
   assert.equal(unknown.status, 0, unknown.stderr);
   assert.equal(JSON.parse(unknown.stdout)[0].verdict, 'UNKNOWN');
+});
+
+test('a new version that is not in the snapshot is not called all clear', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'releasedrift-upgrade-'));
+  const map = join(home, 'map.yml');
+  const cli = resolve('dist/cli.js');
+  const env = { ...process.env, RELEASEDRIFT_HOME: join(home, '.releasedrift'), CARGO_HOME: join(home, 'cargo'), GOBIN: join(home, 'go', 'bin'), SCOOP: join(home, 'scoop'), PATH: join(home, 'empty'), GITHUB_TOKEN: '' };
+  const run = args => spawnSync(process.execPath, ['--import', mock, cli, ...args, '--map', map], { env, encoding: 'utf8' });
+  await writeFile(map, 'tool: acme/tool@v1.2.3\n');
+  assert.equal(run(['snapshot']).status, 0);
+  await writeFile(map, 'tool: acme/tool@v1.2.4\n');
+  const check = run(['check']);
+  assert.equal(check.status, 0, check.stderr);
+  assert.doesNotMatch(check.stdout, /All clear/);
+  assert.match(check.stdout, /1 release is not in it yet: tool/);
+  assert.match(check.stdout, /Next {2}releasedrift snapshot/);
+  assert.equal(JSON.parse(run(['check', '--json']).stdout)[0].snapshot, 'missing');
 });

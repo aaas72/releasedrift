@@ -21,7 +21,7 @@ test('asset names for another OS or CPU are recognised', () => {
 });
 
 const change = asset => ({ kind: 'snapshot-change', asset, detail: `${asset}: replaced`, confidence: 'high', change: { asset, type: 'replaced', fields: ['digest'] } });
-const result = (install, ...assets) => ({ tool: { name: 'tool', version: '1.0', source: { owner: 'acme', repo: 'tool' }, evidence: { discoverer: 'manual', detail: '', install } }, tag: 'v1.0', verdict: 'DRIFTED', confidence: 'high', reasons: assets.map(asset => `${asset}: replaced`), checked: [], unchecked: [], signals: assets.map(change) });
+const result = (install, ...assets) => ({ tool: { name: 'tool', version: '1.0', source: { owner: 'acme', repo: 'tool' }, evidence: { discoverer: install === 'source' ? 'go' : 'scoop', detail: '', install } }, tag: 'v1.0', verdict: 'DRIFTED', confidence: 'high', reasons: assets.map(asset => `${asset}: replaced`), checked: [], unchecked: [], signals: assets.map(change) });
 
 test('only files this machine could have installed fail the check', () => {
   const [foreign] = applyScope([result('binary', 'tool_windows_amd64.exe')], false, mac);
@@ -33,6 +33,12 @@ test('only files this machine could have installed fail the check', () => {
   assert.equal(mixed.signals.filter(signal => !signal.informational).length, 1);
   const [checksums] = applyScope([result('binary', 'checksums.txt')], false, mac);
   assert.equal(checksums.verdict, 'DRIFTED');
+});
+
+test('map entries count every platform, since CI often watches files used elsewhere', () => {
+  const mapped = result('binary', 'tool_windows_amd64.exe');
+  mapped.tool.evidence.discoverer = 'manual';
+  assert.equal(applyScope([mapped], false, linux)[0].verdict, 'DRIFTED');
 });
 
 test('tools built from source get a warning, and --strict keeps it drift', () => {

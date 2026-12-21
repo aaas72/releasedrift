@@ -48,7 +48,7 @@ export interface Signal {
   /** For snapshot-change signals: what the asset looked like in the snapshot and now. */
   change?: AssetChange;
   /** Why a change does not fail the check: the install was built from source, or the asset is for another platform. */
-  scope?: 'built-from-source' | 'other-platform';
+  scope?: 'built-from-source' | 'other-platform' | 'added-file' | 'metadata-only';
 }
 export interface AssetState { id?: number | null; digest?: string | null; created_at?: string | null; updated_at?: string | null }
 export interface AssetChange {
@@ -72,4 +72,6 @@ export interface Result {
   signals: Signal[];
   error?: boolean;
   release?: Release;
+  /** With a snapshot: whether this release is in it. */
+  snapshot?: 'covered' | 'missing';
 }
