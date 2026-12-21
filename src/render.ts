@@ -48,8 +48,9 @@ export function detail(result: Result): string {
   const suffix = old ? ` · ${plural(old, 'old late upload')}` : '';
   const byKind = (kind: Signal['kind']) => counted.filter(signal => signal.kind === kind);
   if (result.verdict === 'MISMATCH') {
-    const assets = byKind('homebrew-mismatch').map(signal => signal.asset).filter(Boolean);
-    return `Homebrew pin differs from GitHub digest for ${assets.join(', ') || 'an asset'}`;
+    const scoop = result.tool.evidence.discoverer === 'scoop';
+    const assets = byKind(scoop ? 'scoop-mismatch' : 'homebrew-mismatch').map(signal => signal.asset).filter(Boolean);
+    return `${scoop ? 'Scoop' : 'Homebrew'} pin differs from GitHub digest for ${assets.join(', ') || 'an asset'}`;
   }
   if (result.verdict === 'DRIFTED') {
     const parts: string[] = [];
@@ -92,8 +93,8 @@ export function table(results: Result[], style: Style, all = false, context: Con
 
   if (!results.length) {
     lines.push('No tools found to check.', '',
-      paint('releasedrift looks for Homebrew, Go and Cargo installs. To check release', 'dim'),
-      paint('binaries you installed another way, list them in releasedrift.yml:', 'dim'), '',
+      paint('releasedrift looks for Homebrew, Go, Cargo and Scoop installs. To check', 'dim'),
+      paint('release binaries you installed another way, list them in releasedrift.yml:', 'dim'), '',
       '  ' + command('mytool: owner/repo@v1.2.3'), '',
       paint('It is read from the current folder, or pass ', 'dim') + command('--map FILE') + paint('.', 'dim'));
     return lines.join('\n') + '\n';
